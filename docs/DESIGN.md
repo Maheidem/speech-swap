@@ -619,3 +619,6 @@ This design does **not** cover or verify these items:
 12. **Observability:** there is no per-request tracing between the hub and the engines, and no structured log.
 13. **Other hosts:** the design covers only the 8 GB M1 Air. Another Mac needs only another config, but this was not examined in detail.
 14. **CPU and energy** of the hub and ffmpeg per request: not measured.
+15. **One request at a time per engine:** other requests for the engine wait in the queue.
+16. **Strict priority:** batch requests wait while interactive requests keep arriving, until `aging_after_s` (120 s in the example). Measured: two batch requests did not start in 55 s during a continuous interactive stream.
+17. **Guard process:** it has no protection if the guard itself dies.

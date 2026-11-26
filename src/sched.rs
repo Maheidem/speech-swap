@@ -849,4 +849,18 @@ mod tests {
         assert_eq!(h.counts, [0, 0, 1, 1, 1, 1, 1, 1, 2, 2]);
         assert_eq!(h.n, 2);
     }
+
+    #[tokio::test]
+    async fn the_status_body_has_the_shape_of_the_legacy_aligner_api() {
+        let text = "[server]\nlisten='127.0.0.1:1'\ntmp_dir='/tmp/ssw-test'\nopen=true\n[[engines]]\nid='a'\nadapter='jsonl'\ncmd=['x']\ncost_mb=1\n";
+        let tx = start(Arc::new(crate::config::Config::parse(text).unwrap()));
+        let (reply, rx) = oneshot::channel();
+        tx.send(Msg::Query(Query::AlignStatus, reply)).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&rx.await.unwrap()).unwrap();
+        assert!(v["uptime_s"].is_u64());
+        assert_eq!(v["model_loaded"], false);
+        assert_eq!(v["requests"], 0);
+        assert_eq!(v["errors"], 0);
+        assert_eq!(v["version"], env!("CARGO_PKG_VERSION"));
+    }
 }

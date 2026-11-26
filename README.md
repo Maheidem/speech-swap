@@ -15,7 +15,7 @@ It runs as a normal user process. It is not a launchd service yet.
 
 Implemented:
 
-- Routes: `POST /v1/audio/transcriptions`, `POST /v1/audio/alignments`, `POST /align` (the legacy JSON route of the subtitle client), `GET /v1/models`, `GET /health`, `GET /running`, `GET /metrics` (Prometheus text).
+- Routes: `POST /v1/audio/transcriptions`, `POST /v1/audio/alignments`, `POST /align` (the legacy JSON route of the subtitle client), `GET /v1/models`, `GET /health`, `GET /running`, `GET /metrics` (Prometheus text), `GET /status` (see Routes).
 - Bearer keys from the config. Each key has a priority class: 0 voice, 1 interactive, 2 batch. `open = true` turns authentication off for tests.
 - Input normalization, so clients need no change:
   - Any audio format (WAV, OGG/Opus, MP3, M4A, FLAC, WebM) goes through an ffmpeg child process and becomes 16 kHz mono.
@@ -41,6 +41,13 @@ Not built yet:
 - The fallback to another model is coded (`fallback`, `allow_fallback`). It was not tested live.
 - A launchd job for the hub (a template is in `contrib/launchd/`).
 
+## Requirements
+
+- A Mac with Apple Silicon and macOS. The memory gate reads macOS counters.
+- Rust and Cargo, to build the hub.
+- `ffmpeg`, for audio normalization. Set its path in `[server] ffmpeg`.
+- The engines that you list in the config. The hub does not include them. The example uses speech.cpp (`speech worker`), the FluidAudio runner (`runners/fluidaudio`) and the forced aligner of subtitle-align.
+
 ## Build
 
 Rust 1.100 builds it. Older versions are not tested.
@@ -48,7 +55,7 @@ The release profile optimizes for size.
 
 ```sh
 cargo build --release
-cargo test
+cargo test --release
 ```
 
 The binary is `target/release/speech-swap` (about 870 KB). It links only system libraries.
@@ -78,6 +85,45 @@ HUB=http://127.0.0.1:8780 KEY=$SSW_KEY_APP PT_WAV=pt.wav EN_WAV=en.wav tests/e2e
 ```
 
 `tests/e2e/load.py` runs the mixed-load test and the preemption test.
+
+## Routes
+
+| Route | Key | What it does |
+|---|---|---|
+| `POST /v1/audio/transcriptions` | yes | OpenAI-style transcription (multipart). |
+| `POST /v1/audio/alignments` | yes | Forced alignment of audio and a given text (multipart). Audio of at most 31 s. |
+| `POST /align` | yes | The legacy JSON route of the subtitle-align client. Errors use `{"error": "text"}`. |
+| `GET /status` | yes | The legacy aligner status: `{uptime_s, model_loaded, requests, errors, version}`. Clients of the subtitle-align server use it as a health check. `requests` and `errors` count the requests of the aligner model. Without a key it gives 401. |
+| `GET /v1/models` | yes | The model ids, with the virtual pipeline models. |
+| `GET /running` | yes | The engines and jobs now in the scheduler. |
+| `GET /metrics` | yes | Prometheus text. |
+| `GET /health` | no | The state of each engine. It gives 503 if the scheduler does not answer. |
+
+Any other route gives 404.
+
+## Priority classes
+
+Each key has a class. A lower number goes first.
+
+| Class | Name | Typical use |
+|---|---|---|
+| 0 | voice | Voice commands (the Wyoming ports use it). |
+| 1 | interactive | An app that waits for an answer. |
+| 2 | batch | Long files and subtitles. |
+
+- A client can lower its class with `X-Priority: batch` or `X-Priority: interactive`. It cannot raise it.
+- Audio longer than `batch_if_audio_longer_s` is batch. A request that needs the aligner (word times, `srt`, `vtt` on an engine with `word_timestamps_via`, or a pipeline model) is batch too.
+- A class 0 or 1 job cancels a running batch job on the same engine, if `preempt = true`. The batch job starts again from the beginning.
+
+## Known limits
+
+- Each engine runs one request at a time. Other requests for it wait in the queue.
+- Priority is strict. While interactive requests keep arriving, batch requests wait until they age (`aging_after_s`, 120 s in the example). Measured: two batch requests did not start in 55 s during a continuous interactive stream.
+- The guard process protects against a hub that dies. It has no protection if the guard itself dies.
+- `/v1/audio/alignments` and `/align` take audio of at most 31 s.
+- The fallback to another model was not tested live.
+- The hub has no TLS, no rate limit for each key and no disk limit for `tmp_dir`. The Wyoming ports have no authentication.
+- The hub runs as a normal user process. It is not a launchd service by default (a template is in `contrib/launchd/`).
 
 ## Config
 

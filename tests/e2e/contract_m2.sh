@@ -59,4 +59,15 @@ legacy 200 "/align with a hub key" "$KEY" @"$W/legacy.json"
 legacy 401 "/align with a wrong key" "nope" @"$W/legacy.json"
 legacy 400 "/align with a body that is not JSON" "$KEY" 'hello'
 legacy 400 "/align without text" "$KEY" '{"audio_b64":"AAAA","language":"pt"}'
+
+# GET /status (legacy aligner health check): 200 with uptime_s and a key, 401 without.
+printf '\n--- GET /status with a key (expect 200 and uptime_s)\n'
+code=$(timeout 30 curl -s -m 20 -o "$W/body" -w '%{http_code}' -H "Authorization: Bearer $KEY" "$HUB/status")
+printf 'status %s\n%s\n' "$code" "$(head -c 300 "$W/body")"
+[ "$code" = 200 ] || { echo "MISMATCH"; fail=1; }
+grep -q '"uptime_s"' "$W/body" || { echo "MISMATCH: no uptime_s in /status"; fail=1; }
+printf '\n--- GET /status without a key (expect 401)\n'
+code=$(timeout 30 curl -s -m 20 -o "$W/body" -w '%{http_code}' "$HUB/status")
+printf 'status %s\n%s\n' "$code" "$(head -c 300 "$W/body")"
+[ "$code" = 401 ] || { echo "MISMATCH"; fail=1; }
 exit $fail

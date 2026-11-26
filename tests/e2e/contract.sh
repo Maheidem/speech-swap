@@ -45,7 +45,7 @@ post 200 "7 response_format=text" -F "file=@$PT_WAV" -F model=Qwen3-ASR-1.7B -F 
 post 404 "8 unknown model" -F "file=@$PT_WAV" -F model=does-not-exist "$U"
 post 413 "9 oversize (105 MB)" -F "file=@$W/big.bin" -F model=Qwen3-ASR-1.7B "$U"
 post 200 "extra: parakeet + verbose_json + timestamp_granularities" -F "file=@$PT_WAV" -F model=parakeet-tdt-0.6b-v3 -F response_format=verbose_json -F "timestamp_granularities[]=word" -F language=pt "$U"
-post 400 "extra: srt" -F "file=@$PT_WAV" -F model=Qwen3-ASR-1.7B -F response_format=srt "$U"
+post 200 "extra: srt (Qwen has an aligner, so the hub runs the pipeline; it needs the aligner in the config)" -F "file=@$PT_WAV" -F model=Qwen3-ASR-1.7B -F response_format=srt "$U"
 echo "this is not audio" > "$W/x.txt"
 post 400 "extra: not audio" -F "file=@$W/x.txt;filename=x.mp3" -F model=Qwen3-ASR-1.7B "$U"
 

@@ -17,6 +17,10 @@ cmake --build build -j
 
 The binary is `build/cohere-runner`. The Metal shaders are inside the binary.
 
+The build sets `CMAKE_OSX_DEPLOYMENT_TARGET` to 14.0 (see `CMakeLists.txt`).
+The binary then runs on the M1 (macOS 26.5), also when the build Mac has a newer macOS.
+Without this setting, the binary targets the macOS of the build Mac and can refuse to start on an older Mac.
+
 ## Model files
 
 Put the GGUF files in `~/stt-lab/models/cohere/`.
@@ -35,6 +39,9 @@ cohere-runner <gguf> [--threads N]
 - `--threads N`: CPU threads. Default 4.
 - Protocol lines go to the real stdout. The runner moves all other stdout
   prints (library logs) to stderr.
+- The runner writes only warnings and errors of the library to stderr (commit `b109a69`).
+  Older builds also wrote info and debug lines ("sched buffer") for each run.
+  The M1 still runs an older build (not deployed on 2026-12-14), so its hub log still has those lines.
 
 ## Protocol
 

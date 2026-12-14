@@ -293,31 +293,21 @@ When the head of the queue of model M has no ready engine:
 
 **Voice fallback (opt-in per key):** if a class 0 job for the Qwen engine has an estimated wait above `fallback_after_ms` (1500), and the key has `allow_fallback = true`, the job goes to Parakeet on the ANE. The hub counts each case in `ssw_fallback_total` and puts the real `"model"` in the response. Risk: Parakeet has no language setting and writes English for some non-English commands. In the bench on an 8 GB M1 Air, its WER was 0.213 against 0.168 for Qwen (Brazilian Portuguese voice commands).
 
-### 5.5 Batch chunks (preemption at chunk level)
+### 5.5 Windows for long plain audio (present state)
 
-- The hub cuts audio longer than 35 s into chunks of 25-35 s. The cut is at the 200 ms window with the lowest RMS energy (20 ms frames) in that range.
-- Each chunk is a separate dispatch. A voice command then waits for **one chunk at most**. Estimate: about 5 s. This was **not measured**.
-- The hub joins the texts and adds the start of each chunk to the times.
-- The cut is per model (`batch_chunk = true`). The effect on WER was **not measured**. Phase M0 measures it.
-- Reason: the worker form does not accept a VAD model, and Qwen3-ASR gives no timestamps. Thus the hub must cut the audio.
+- Plain audio longer than `batch_if_audio_longer_s` (60 s) goes to the engine in windows. The hub cuts at the quietest 200 ms (20 ms RMS frames) inside 20 to 30 s of the window (`[chunking]`: `window_min_s`, `window_max_s`, `cut_window_ms`, `frame_ms`).
+- The runner reads one slice of the WAV file for each window (`offset`, `len`). The hub does not write window files.
+- At most 2 windows of one request are in the scheduler at one time. A voice job waits for one window at most.
+- A preempted job restarts only its current window. The windows that are done stay done.
+- The hub adds the window start to the times. It returns the text, `segments[]`, `words[]`, SRT or VTT. The header `x-speech-swap-windows` gives the number of windows.
+- `run_timeout_s` is the limit for one window, not for the request.
+- Engine recovery: a runner answer with `kind:"device"` (Metal out of memory, or a fatal worker line) gives a 500 `engine_error`. The hub stops the engine. The next request loads it again.
 
-### 5.6 Chain STT → align
+### 5.6 Word times (present state)
 
-Pipelines are virtual models. They show in `/v1/models`.
-
-Pipeline `qwen3-asr+align` (class 2, in phases, with a maximum of 2 swaps per request):
-
-1. **STT phase:** the hub cuts the audio into windows of ≤ 30 s with the RMS cutter and transcribes all windows with Qwen.
-2. **Swap:** the planner evicts Qwen (rule 5700 > 5200) and starts the aligner. The hub releases Qwen only if no class 0 or class 1 job waits for it. If one waits, the align phase waits.
-3. **Align phase:** for each window, the hub sends the WAV slice, the window text and the language code.
-4. **Merge:** the hub adds the window start to the times and builds `words[]`, `segments[]`, srt or vtt.
-
-Triggers:
-
-- `model = "qwen3-asr+align"`;
-- or an STT model with `timestamp_granularities[]=word` and `word_timestamps_via` set in the config.
-
-Alternative without a swap: `parakeet+words` uses the token timings of FluidAudio. Its quality for subtitles was **not measured**.
+- The engine gives the word times. There is no aligner, no pipeline and no `word_timestamps_via`.
+- `verbose_json` with `timestamp_granularities[]=word` returns `words[]`. SRT and VTT cues are built from the words.
+- Cohere Transcribe 2.0 gives words from the runner `runners/transcribe-cpp`. Parakeet gives token times.
 
 ---
 
@@ -389,7 +379,7 @@ class = 2
 name = "voice-assistant"
 key_env = "SSW_KEY_VOICE"
 class = 0
-allow_fallback = true             # opt-in: Qwen -> Parakeet when the wait is long
+allow_fallback = true             # opt-in: Cohere -> Parakeet when the wait is long
 [[keys]]
 name = "admin"
 key_env = "SSW_KEY_ADMIN"
@@ -400,12 +390,13 @@ admin = true
 class_timeout_s         = [15, 120, 1800]
 class_max_queue         = [8, 32, 256]
 batch_if_audio_longer_s = 60
+run_timeout_s           = [30, 300, 300]  # one window in an engine
 aging_after_s           = 120
 priority_header         = "X-Priority"   # can only lower the class
 
 [chunking]
-chunk_min_s = 25
-chunk_max_s = 35
+window_min_s  = 20
+window_max_s  = 30
 cut_window_ms = 200
 frame_ms = 20
 
@@ -423,23 +414,31 @@ default = "auto"
 extra = { "portugues" = "pt", "português" = "pt", "brazilian portuguese" = "pt" }
 
 [[engines]]
-id       = "Qwen3-ASR-1.7B"
-aliases  = ["qwen3-asr", "whisper-1"]
+id       = "cohere-transcribe-2.0"
+aliases  = ["cohere", "whisper-1"]
 kind     = "stt"
-adapter  = "speech-worker"
-cmd      = ["/path/to/speech", "worker", "/path/to/models/Qwen3-ASR-1.7B-Q8_0.gguf"]
-expect_protocol   = 4
+adapter  = "jsonl"
+cmd      = ["/path/to/cohere-runner", "/path/to/models/cohere-transcribe-2.0-Q8_0.gguf"]
 ready_timeout_s   = 60
-cost_mb           = 2400
+cost_mb           = 2600
 evict_cost        = 5
 ttl_s             = 0              # resident by default
 parallel          = 1
-fields            = ["language", "prompt"]
-lang_form         = "code"
-batch_chunk       = true
+fields            = ["language"]
 fallback          = "parakeet-tdt-0.6b-v3"
 fallback_after_ms = 1500           # class 0 only, and only a key with allow_fallback
-word_timestamps_via = "Qwen3-ForcedAligner-0.6B"
+
+[[engines]]
+id       = "cohere-transcribe-2.0-nano"
+aliases  = ["cohere-nano"]
+kind     = "stt"
+adapter  = "jsonl"
+cmd      = ["/path/to/cohere-runner", "/path/to/models/cohere-transcribe-2.0-nano-Q8_0.gguf"]
+ready_timeout_s = 60
+cost_mb    = 900
+evict_cost = 3
+ttl_s      = 0
+fields     = ["language"]
 
 [[engines]]
 id       = "parakeet-tdt-0.6b-v3"
@@ -448,48 +447,15 @@ kind     = "stt"
 adapter  = "jsonl"
 cmd      = ["/path/to/fluidaudio-runner"]
 ready_timeout_s = 30
-cost_mb    = 300                   # 101 MB RSS + ANE reserve (a guess)
+cost_mb    = 300
 persistent = true
 parallel   = 1
 fields     = []
-lang_form  = "none"
-batch_chunk = true
-
-[[engines]]
-id       = "Qwen3-ForcedAligner-0.6B"
-kind     = "aligner"
-adapter  = "http-align"
-cmd      = ["/path/to/aligner/.venv/bin/python", "/path/to/aligner/launch.py"]
-cwd      = "/path/to/aligner"
-env      = { HOST = "127.0.0.1", PORT = "18131" }
-url      = "http://127.0.0.1:18131"
-health   = "/health"
-token_file = "/path/to/aligner/token"
-ready_timeout_s = 120
-cost_mb    = 3300
-evict_cost = 1
-ttl_s      = 120
-parallel   = 1
-max_audio_s = 31
-lang_form  = "code"
-
-[[pipelines]]
-id    = "qwen3-asr+align"
-class = 2
-steps = [
-  { step = "stt",   model = "Qwen3-ASR-1.7B", window_s = 30 },
-  { step = "align", model = "Qwen3-ForcedAligner-0.6B" },
-]
-
-[[pipelines]]
-id    = "parakeet+words"
-class = 1
-steps = [ { step = "stt", model = "parakeet-tdt-0.6b-v3", words = "token_timings" } ]
 
 [[wyoming]]
 listen        = "0.0.0.0:10300"
-default_model = "parakeet-tdt-0.6b-v3"
-models        = ["parakeet-tdt-0.6b-v3", "Qwen3-ASR-1.7B"]
+default_model = "cohere-transcribe-2.0"
+models        = ["cohere-transcribe-2.0", "parakeet-tdt-0.6b-v3"]
 languages     = ["pt", "pt-BR", "en"]
 ```
 

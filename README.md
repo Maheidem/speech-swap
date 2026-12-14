@@ -148,7 +148,7 @@ Rules:
 Host: M1 MacBook Air, 8 GB, macOS 26.5.1. The hub listened on port 8780.
 Engines: Qwen3-ASR-1.7B Q8_0 (`speech worker`, speech.cpp 0.11.2) and Parakeet TDT 0.6B v3 (FluidAudio 0.18.4).
 
-- **WER through the hub.** 138 Portuguese Home Assistant clips, language `pt`. Qwen 0.1684. Parakeet 0.2127. Both match the direct runs. Qwen: 138 of 138 texts equal. Parakeet: 137 of 138 equal.
+- **WER through the hub.** 138 Portuguese Home Assistant clips, language `pt`. Qwen 0.1684. Parakeet 0.2127. Both match the direct runs. Qwen: 138 of 138 texts equal. Parakeet: 137 of 138 equal. The same HA numbers hold with the number and date normalization of 2026-12-14 (Cohere Full 0.1367, Nano 0.1671).
 - **Request time through the hub.** Qwen median 0.50 s, p90 0.90 s. Parakeet median 0.10 s, p90 0.13 s.
 - **Mixed load, 5 minutes.** A 300 s file runs on Qwen (6 jobs, 51 to 56 s each, 764 words each). A clip of 2 to 8 s goes to Parakeet every 10 s (30 clips). Clip time: p50 0.17 s, p90 0.49 s, max 0.63 s. No error.
 - **Preemption.** A short interactive clip arrived 15 s into a 300 s batch job on Qwen. It got its answer in 0.57 s. The batch job started again and finished with the full text (764 words), 71.8 s in total.

@@ -10,8 +10,9 @@ The design is in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## Status
 
-**M2 works on an 8 GB M1 MacBook Air.**
-It runs as a normal user process. It is not a launchd service yet.
+**Version 0.1.0. The hub is in service on an 8 GB M1 MacBook Air since 2026-11-25.**
+It runs there as a launchd job, with HTTP on port 80 and two Wyoming STT ports. The template for the job is in `contrib/launchd/`.
+The hub serves speech-to-text (STT) and forced alignment only. It has no text-to-speech (TTS).
 
 Implemented:
 
@@ -39,7 +40,6 @@ Not built yet:
 - Admin routes, a log route and `GET /v1/models/{id}`.
 - `/v1/audio/alignments` and `/align` take audio of at most 31 s (the limit of the aligner). A longer file gets 400. The hub cannot split the text of a file. Use the pipeline for long audio.
 - The fallback to another model is coded (`fallback`, `allow_fallback`). It was not tested live.
-- A launchd job for the hub (a template is in `contrib/launchd/`).
 
 ## Requirements
 
@@ -72,7 +72,8 @@ Each `[[keys]]` entry names an environment variable (`key_env`) or holds the key
 The temporary folder (`tmp_dir`) has mode 0700. The hub removes old `ssw-*` files in it at start and at stop.
 SIGTERM or SIGINT stops the engines and then the hub.
 If the hub dies from SIGKILL, the guard process stops its engines within about 3 s.
-A launchd template is in `contrib/launchd/`.
+To run the hub as a launchd job, copy and change the template in `contrib/launchd/`.
+`examples/m1.toml` and the launchd template are examples: the config uses the test port 8780 and the Wyoming ports 10300 and 10301. Set your own ports for a deployment.
 
 Test it:
 
@@ -123,7 +124,7 @@ Each key has a class. A lower number goes first.
 - `/v1/audio/alignments` and `/align` take audio of at most 31 s.
 - The fallback to another model was not tested live.
 - The hub has no TLS, no rate limit for each key and no disk limit for `tmp_dir`. The Wyoming ports have no authentication.
-- The hub runs as a normal user process. It is not a launchd service by default (a template is in `contrib/launchd/`).
+- The hub does not install its launchd job. Copy and change the template in `contrib/launchd/`.
 
 ## Config
 

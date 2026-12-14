@@ -1,6 +1,7 @@
 # speech-swap: design
 
-Status: design. Phase M0 (measurement) is in progress. The hub is not built yet.
+Status: the hub is built. Phases M0 to M3 are done. The hub is in service on the M1 host since 2026-11-25 (phase M3).
+This document is the design from before the build. The README describes what the hub does now.
 
 The first target host is an 8 GB M1 MacBook Air with macOS 26 ("the M1 host").
 Each hub number in this document is an **estimate**, unless the text says "measured".
@@ -37,7 +38,7 @@ Each engine number comes from a bench on that 8 GB M1 Air, or from the cited doc
 
 ## 2. Repository layout
 
-One crate, about 2,500-3,500 lines of Rust (**estimate**). Only the parts that M0 needs exist today.
+One crate, about 2,500-3,500 lines of Rust (**estimate**). This layout is the proposal. The built hub has the same parts in fewer files (see `src/`).
 
 ```
 speech-swap/
@@ -523,6 +524,8 @@ The measured results of the probe are in the README, section "Measurements (M0)"
 ## 9. Plan in phases
 
 General rule: each phase ends with real commands and their real output.
+
+Status: M0, M1 and M2 are done; their measured results are in the README. M3 is done; the hub is in service since 2026-11-25. M4 is partly done: the README, the example config, the e2e scripts and the launchd template are in the repository.
 
 ### M0: measurement gates
 

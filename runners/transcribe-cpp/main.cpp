@@ -148,10 +148,20 @@ static json handle(Runner& rn, const json& req) {
     return r;
 }
 
+// Library log: keep warnings and errors only. Info and debug lines come for
+// each run and fill the hub log. CONT continues the line before it.
+static void log_cb(transcribe_log_level level, const char* msg, void*) {
+    static thread_local bool keep = false;
+    if (level != TRANSCRIBE_LOG_LEVEL_CONT)
+        keep = level == TRANSCRIBE_LOG_LEVEL_WARN || level == TRANSCRIBE_LOG_LEVEL_ERROR;
+    if (keep) fputs(msg, stderr);
+}
+
 int main(int argc, char** argv) {
     // Keep the real stdout for protocol lines. Send library prints to stderr.
     g_proto_fd = dup(1);
     dup2(2, 1);
+    transcribe_log_set(log_cb, nullptr);
 
     std::string path;
     int threads = 4;

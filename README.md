@@ -12,11 +12,11 @@ The design is in [docs/DESIGN.md](docs/DESIGN.md).
 
 **Version 0.1.0. The hub is in service on an 8 GB M1 MacBook Air since 2026-11-25.**
 It runs there as a launchd job, with HTTP on port 80 and two Wyoming STT ports. The template for the job is in `contrib/launchd/`.
-The hub serves speech-to-text (STT) and forced alignment only. It has no text-to-speech (TTS).
+The hub serves speech-to-text (STT) only. Word times come from the STT engine. The forced aligner was removed on 2026-12-14. The hub has no text-to-speech (TTS).
 
 Implemented:
 
-- Routes: `POST /v1/audio/transcriptions`, `POST /v1/audio/alignments`, `POST /align` (the legacy JSON route of the subtitle client), `GET /v1/models`, `GET /health`, `GET /running`, `GET /metrics` (Prometheus text), `GET /status` (see Routes).
+- Routes: `POST /v1/audio/transcriptions`, `GET /v1/models`, `GET /health`, `GET /running`, `GET /metrics` (Prometheus text).
 - Bearer keys from the config. Each key has a priority class: 0 voice, 1 interactive, 2 batch. `open = true` turns authentication off for tests.
 - Input normalization, so clients need no change:
   - Any audio format (WAV, OGG/Opus, MP3, M4A, FLAC, WebM) goes through an ffmpeg child process and becomes 16 kHz mono.
@@ -24,13 +24,12 @@ Implemented:
   - Each engine gets only the fields that it takes (`fields` in the config). A documented OpenAI field never gives a 400.
   - An unknown model gives 404 with the list of model ids. An upload above the limit gives 413.
   - `response_format`: `json`, `text`, `verbose_json`, `srt`, `vtt`. `stream=true` gives one SSE delta and one done event.
-- Three engine adapters. Each engine is a child process in its own process group.
+- Two engine adapters. Each engine is a child process in its own process group.
   - `speech-worker`: speech.cpp `speech worker` (JSON Lines protocol 4). Tested with Qwen3-ASR-1.7B Q8_0.
-  - `jsonl`: one JSON line for each request and each answer. The FluidAudio runner (Parakeet TDT 0.6B v3) is in `runners/fluidaudio`.
-  - `http-align`: the hub starts a child with an HTTP server (the forced aligner of subtitle-align) on `127.0.0.1` and a private port. It waits for `GET /health`, sends `POST /align` and stops the process group (SIGTERM, then SIGKILL).
-- Word times and subtitles. The virtual model `qwen3-asr+align` (listed in `/v1/models`) works in phases. Phase 1: the hub cuts the audio into windows of at most 30 s at the quietest 200 ms (20 ms RMS frames, inside 20 to 30 s of the window) and transcribes each window. Phase 2: the planner swaps the STT engine for the aligner. The hub aligns each window. The hub adds the window starts and returns `words[]`, `segments[]`, SRT or VTT. The same chain runs for an engine with `word_timestamps_via` when the request has `timestamp_granularities[]=word` or an `srt` or `vtt` format. A request needs at most 2 engine swaps.
+  - `jsonl`: one JSON line for each request and each answer (`file`, `offset`, `len`, `language`). The answer has `text` and can have `segments` and `words`. `kind:"device"` in an error answer means the device is broken: the hub stops the engine and starts it again at the next request. Runners: Cohere Transcribe 2.0 (`runners/transcribe-cpp`) and FluidAudio Parakeet TDT 0.6B v3 (`runners/fluidaudio-runner`).
+- Long audio and word times. Plain audio longer than `batch_if_audio_longer_s` goes to the engine in windows. The hub cuts the audio at the quietest 200 ms (20 ms RMS frames, inside 20 to 30 s of the window). At most 2 windows of one request are in the scheduler at one time. The hub adds the window starts and returns the text, `segments[]`, `words[]` (when the engine gives them), SRT or VTT. The header `x-speech-swap-windows` gives the number of windows.
 - A Wyoming STT server (Home Assistant). Each `[[wyoming]]` port serves one model with class 0. It answers `describe` with `info`, accepts `pt` and `pt-BR`, and resamples audio that is not 16 kHz mono 16-bit with ffmpeg.
-- A scheduler. One task owns all state. It has a queue for each model, ordered by (class, arrival). A batch job that waits long moves up one class (the jobs of a pipeline do not age). Each engine runs one request at a time. A full queue gives 503 with `Retry-After`. A job leaves the queue when its client disconnects. A job that runs longer than `run_timeout_s` of its class is cancelled (504); an engine that does not stop in 5 s is stopped.
+- A scheduler. One task owns all state. It has a queue for each model, ordered by (class, arrival). A batch job that waits long moves up one class (the windows of one request do not age). Each engine runs one request at a time. A full queue gives 503 with `Retry-After`. A job leaves the queue when its client disconnects. A job that runs longer than `run_timeout_s` of its class is cancelled (504); an engine that does not stop in 5 s is stopped.
 - Preemption: a voice or interactive job cancels a running batch job on the same engine. The batch job goes back to the front of its class and starts again from the beginning.
 - A memory planner (a pure function with unit tests) and a live gate. The gate reads `host_statistics64` (free + inactive + purgeable), `kern.memorystatus_vm_pressure_level` and the `phys_footprint` of each child (`proc_pid_rusage`). Idle engines stop after `ttl_s`.
 - A guard process. The hub starts itself once with `--guard` and holds a pipe to it. The hub lists the process group of each engine in the pipe. If the hub dies, also from `kill -9`, the kernel closes the pipe and the guard stops all engines (SIGTERM, then SIGKILL after 3 s).
@@ -38,7 +37,6 @@ Implemented:
 Not built yet:
 
 - Admin routes, a log route and `GET /v1/models/{id}`.
-- `/v1/audio/alignments` and `/align` take audio of at most 31 s (the limit of the aligner). A longer file gets 400. The hub cannot split the text of a file. Use the pipeline for long audio.
 - The fallback to another model is coded (`fallback`, `allow_fallback`). It was not tested live.
 
 ## Requirements
@@ -46,7 +44,7 @@ Not built yet:
 - A Mac with Apple Silicon and macOS. The memory gate reads macOS counters.
 - Rust and Cargo, to build the hub.
 - `ffmpeg`, for audio normalization. Set its path in `[server] ffmpeg`.
-- The engines that you list in the config. The hub does not include them. The example uses speech.cpp (`speech worker`), the FluidAudio runner (`runners/fluidaudio`) and the forced aligner of subtitle-align.
+- The engines that you list in the config. The hub does not include them. The example uses speech.cpp (`speech worker`), the FluidAudio runner (`runners/fluidaudio-runner`) and the Cohere runner (`runners/transcribe-cpp`).
 
 ## Build
 
@@ -79,23 +77,20 @@ Test it:
 
 ```sh
 curl -H "Authorization: Bearer $SSW_KEY_APP" \
-  -F file=@clip.ogg -F model=Qwen3-ASR-1.7B -F language=pt \
+  -F file=@clip.ogg -F model=cohere-transcribe-2.0 -F language=pt \
   http://127.0.0.1:8780/v1/audio/transcriptions
 
 HUB=http://127.0.0.1:8780 KEY=$SSW_KEY_APP PT_WAV=pt.wav EN_WAV=en.wav tests/e2e/contract.sh
 ```
 
-`tests/e2e/load.py` runs the mixed-load test and the preemption test.
+`tests/e2e/load.py` runs the mixed-load test and the preemption test. `tests/e2e/long_audio.py` builds a public 8-minute file with `say`, checks windows, WER, word times and SRT, sends short clips during the long job, and tests the device-error restart with a second hub. The other scripts in `tests/e2e/` are `contract.sh`, `contract_m2.sh` (word times and subtitles), `disconnect.sh`, `killtest.sh`, `priority.py` and `wyoming_client.py`.
 
 ## Routes
 
 | Route | Key | What it does |
 |---|---|---|
 | `POST /v1/audio/transcriptions` | yes | OpenAI-style transcription (multipart). |
-| `POST /v1/audio/alignments` | yes | Forced alignment of audio and a given text (multipart). Audio of at most 31 s. |
-| `POST /align` | yes | The legacy JSON route of the subtitle-align client. Errors use `{"error": "text"}`. |
-| `GET /status` | yes | The legacy aligner status: `{uptime_s, model_loaded, requests, errors, version}`. Clients of the subtitle-align server use it as a health check. `requests` and `errors` count the requests of the aligner model. Without a key it gives 401. |
-| `GET /v1/models` | yes | The model ids, with the virtual pipeline models. |
+| `GET /v1/models` | yes | The model ids. |
 | `GET /running` | yes | The engines and jobs now in the scheduler. |
 | `GET /metrics` | yes | Prometheus text. |
 | `GET /health` | no | The state of each engine. It gives 503 if the scheduler does not answer. |
@@ -113,15 +108,14 @@ Each key has a class. A lower number goes first.
 | 2 | batch | Long files and subtitles. |
 
 - A client can lower its class with `X-Priority: batch` or `X-Priority: interactive`. It cannot raise it.
-- Audio longer than `batch_if_audio_longer_s` is batch. A request that needs the aligner (word times, `srt`, `vtt` on an engine with `word_timestamps_via`, or a pipeline model) is batch too.
-- A class 0 or 1 job cancels a running batch job on the same engine, if `preempt = true`. The batch job starts again from the beginning.
+- Audio longer than `batch_if_audio_longer_s` is batch. 
+- A class 0 or 1 job cancels a running batch job on the same engine, if `preempt = true`. The batch job starts again from the beginning. A `jsonl` runner has no cancel, so a running window ends first (the cancel has effect only on `speech-worker`). The waiting windows of the batch job go behind the short job.
 
 ## Known limits
 
 - Each engine runs one request at a time. Other requests for it wait in the queue.
 - Priority is strict. While interactive requests keep arriving, batch requests wait until they age (`aging_after_s`, 120 s in the example). Measured: two batch requests did not start in 55 s during a continuous interactive stream.
 - The guard process protects against a hub that dies. It has no protection if the guard itself dies.
-- `/v1/audio/alignments` and `/align` take audio of at most 31 s.
 - The fallback to another model was not tested live.
 - The hub has no TLS, no rate limit for each key and no disk limit for `tmp_dir`. The Wyoming ports have no authentication.
 - The hub does not install its launchd job. Copy and change the template in `contrib/launchd/`.
@@ -137,23 +131,19 @@ See [examples/m1.toml](examples/m1.toml). The file is TOML. An unknown key is an
 | `[scheduler]` | `class_timeout_s`, `class_max_queue`, `run_timeout_s` (the longest run of one job for each class, 0 = none), `batch_if_audio_longer_s`, `aging_after_s`, `preempt` |
 | `[memory]` | `engine_budget_mb`, `headroom_mb`, `min_resident_s`, `evict_on_pressure`, `refuse_loads_on` |
 | `[languages]` | `extra`: more language names |
-| `[chunking]` | `window_min_s`, `window_max_s`, `cut_window_ms`, `frame_ms` (the window cutter of the pipelines) |
-| `[[engines]]` | `id`, `aliases`, `adapter`, `cmd`, `env`, `cwd`, `cost_mb`, `evict_cost`, `ttl_s`, `persistent`, `fields`, `languages`, `fallback`, `word_timestamps_via`; for `http-align`: `url`, `health`, `token_file` |
-| `[[pipelines]]` | `id`, `aliases`, `stt`, `align`: a virtual model that chains an STT engine and an aligner |
+| `[chunking]` | `window_min_s`, `window_max_s`, `cut_window_ms`, `frame_ms` (the window cutter for long audio) |
+| `[[engines]]` | `id`, `aliases`, `adapter`, `cmd`, `env`, `cwd`, `cost_mb`, `evict_cost`, `ttl_s`, `persistent`, `fields`, `languages`, `fallback` |
 | `[[wyoming]]` | `listen`, `model`, `languages`: one Wyoming port for each model |
 
 Rules:
 
-- The aligner child binds the host and port that its `env` gives. For subtitle-align, the `launch.py` needs a patch of 3 lines that reads `SUBTITLE_ALIGN_HOST` and `SUBTITLE_ALIGN_PORT` (the defaults stay `0.0.0.0` and `8131`).
-- A shell with `PYTHONSAFEPATH=1` keeps `launch.py` from importing its own folder. Set `PYTHONSAFEPATH = ""` in the `env` of the engine.
-- Keys for `/align`: the route takes a hub key in `Authorization: Bearer` or `x-api-key`, like all routes. To keep an old subtitle client unchanged, add a `[[keys]]` entry whose key equals the token that the client sends. Only the URL changes. The hub sends its own token (`token_file`) to the aligner child.
 - A client can lower its class with the header `X-Priority: batch`. It cannot raise it. Audio longer than `batch_if_audio_longer_s` is always batch.
 - A batch job that waits longer than `aging_after_s` moves up to class 1.
 - The planner uses `max(cost_mb, highest footprint seen)` for each engine. The sum of the costs of the resident engines stays at or below `engine_budget_mb`.
 - The hub never stops a `persistent` engine to make room.
 - At memory pressure level 2 (warning), the hub stops idle engines that are not persistent. At level 4 (critical), it does not load engines.
 
-## Measured on the M1 (2026-11-25)
+## Measured on the M1 (2026-11-25, old setup: Qwen3-ASR and an aligner; kept as history)
 
 Host: M1 MacBook Air, 8 GB, macOS 26.5.1. The hub listened on port 8780.
 Engines: Qwen3-ASR-1.7B Q8_0 (`speech worker`, speech.cpp 0.11.2) and Parakeet TDT 0.6B v3 (FluidAudio 0.18.4).
@@ -165,7 +155,7 @@ Engines: Qwen3-ASR-1.7B Q8_0 (`speech worker`, speech.cpp 0.11.2) and Parakeet T
 - **Hub memory** (`footprint`, phys_footprint). 1.2 MB at start with no engine. 1.8 MB with both engines loaded. 4.4 MB at the peak during the load (a 9.6 MB upload). 2.1 MB after the load. Swap did not change (168 MB before and after). The hub writes the upload with synchronous writes, not `tokio::fs`. The M0 test with 20 parallel uploads (12 MB idle afterwards) was not repeated.
 - **Memory planner, live.** With a budget of 2600 MB, Qwen (2500 MB) and Parakeet (300 MB) never ran together. A request for the other model stopped the idle one first. The swap took 5.5 s and 7.1 s, including the 5 s minimum resident time.
 
-## Measured on the M1 for M2 (2026-11-25)
+## Measured on the M1 for M2 (2026-11-25, old setup with aligner and pipeline; kept as history)
 
 Same host. The hub had 3 engines: the Qwen worker, the Parakeet runner and the aligner child.
 
@@ -176,7 +166,7 @@ Same host. The hub had 3 engines: the Qwen worker, the Parakeet runner and the a
 - **`kill -9` of the hub.** No engine process left after 0.6 s. The next start removes the temporary files.
 - **Hub memory.** 1.2 MB idle, 9.6 MiB at the peak of a pipeline request, 5.2 MB after. The binary has 1,006,192 bytes.
 
-For a pipeline, the headers `x-speech-swap-wait-ms` and `x-speech-swap-run-ms` are sums over the window jobs.
+For windowed audio, the headers `x-speech-swap-wait-ms` and `x-speech-swap-run-ms` are sums over the window jobs.
 
 The M0 probe numbers (the HTTP layer alone) follow.
 

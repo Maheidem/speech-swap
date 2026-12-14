@@ -4,8 +4,11 @@
 mix      A long batch job runs on one model while a short voice clip goes to
          another model every 10 s. It prints the latency of the voice clips.
 preempt  A long batch job runs on a model. After a delay a short interactive
-         clip goes to the same model. The hub must cancel the batch job,
-         answer the short clip fast, and run the batch job again to the end.
+         clip goes to the same model. The hub runs the long audio in windows.
+         The short clip must go before the windows that wait, and answer within
+         --max-short-s (about one window time). The batch job must end with
+         status 200. A running window that cannot be cancelled ends first, so
+         `preempted` can be 0; it is printed only.
 
 Example (on the host of the hub):
   load.py mix --url http://127.0.0.1:8780 --key-voice K0 --key-batch K2 \
@@ -117,7 +120,8 @@ def preempt(a):
     if a.out:
         json.dump(result, open(a.out, "w"), indent=1, ensure_ascii=False)
     b = result["batch"]
-    ok = short["status"] == 200 and b["status"] == 200 and int(b.get("preempted") or 0) >= 1
+    print(f"short clip wall {short['wall']} s (limit {a.max_short_s} s), batch preempted {b.get('preempted')}")
+    ok = short["status"] == 200 and b["status"] == 200 and short["wall"] <= a.max_short_s
     return 0 if ok else 1
 
 
@@ -131,7 +135,7 @@ def main():
     m.add_argument("--long", required=True)
     m.add_argument("--clips-dir", required=True)
     m.add_argument("--minutes", type=float, default=5)
-    m.add_argument("--batch-model", default="Qwen3-ASR-1.7B")
+    m.add_argument("--batch-model", default="cohere-transcribe-2.0")
     m.add_argument("--voice-model", default="parakeet-tdt-0.6b-v3")
     m.add_argument("--out")
     p = sub.add_parser("preempt")
@@ -140,8 +144,9 @@ def main():
     p.add_argument("--key-batch", required=True)
     p.add_argument("--long", required=True)
     p.add_argument("--clip", required=True)
-    p.add_argument("--model", default="Qwen3-ASR-1.7B")
+    p.add_argument("--model", default="cohere-transcribe-2.0")
     p.add_argument("--delay", type=float, default=15)
+    p.add_argument("--max-short-s", type=float, default=5)
     p.add_argument("--out")
     a = ap.parse_args()
     sys.exit(mix(a) if a.mode == "mix" else preempt(a))

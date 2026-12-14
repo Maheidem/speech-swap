@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
-use crate::config::{Adapter, Wyoming};
+use crate::config::Wyoming;
 use crate::engine::{wav_header, Run};
 use crate::http::{self, State, Temp, Who};
 use crate::normalize::{self, WavData};
@@ -104,7 +104,6 @@ fn info(state: &State, port: &Wyoming) -> Value {
         .cfg
         .engines
         .iter()
-        .filter(|e| e.adapter != Adapter::HttpAlign)
         .map(|e| json!({
             "name": e.id, "description": e.id, "attribution": attribution, "installed": true,
             "languages": port.languages, "version": version,
@@ -203,7 +202,6 @@ async fn transcribe(state: &State, port: &Wyoming, s: &Session) -> String {
         .name
         .as_deref()
         .and_then(|n| cfg.engine_index(n))
-        .filter(|i| cfg.engines[*i].adapter != Adapter::HttpAlign)
         .or_else(|| cfg.engine_index(&port.model))
         .expect("checked at start");
     let engine = &cfg.engines[model];
@@ -226,7 +224,7 @@ async fn transcribe(state: &State, port: &Wyoming, s: &Session) -> String {
     }
     let language = normalize::language(s.language.as_deref(), &cfg.languages.extra)
         .filter(|code| engine.languages.is_empty() || engine.languages.iter().any(|l| l == code));
-    let run = Run { job: id, wav: wav.0.clone(), data_offset: data.offset, data_len: data.len, language, prompt: None, text: None };
+    let run = Run { job: id, wav: wav.0.clone(), data_offset: data.offset, data_len: data.len, language, prompt: None };
     let result = match http::submit(state, &who, model, 0, true, run) {
         Ok(rx) => {
             let mut guard = CancelGuard { state, id, armed: true };
@@ -340,8 +338,7 @@ mod tests {
     #[test]
     fn the_info_lists_the_stt_models_and_the_languages() {
         let text = "[server]\nlisten='127.0.0.1:1'\ntmp_dir='/tmp/x'\nopen=true\n\
-            [[engines]]\nid='a'\nadapter='jsonl'\ncmd=['x']\ncost_mb=1\n\
-            [[engines]]\nid='al'\nadapter='http-align'\nurl='http://127.0.0.1:2'\ncmd=['x']\ncost_mb=1\n";
+            [[engines]]\nid='a'\nadapter='jsonl'\ncmd=['x']\ncost_mb=1\n";
         let cfg = Arc::new(crate::config::Config::parse(text).unwrap());
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let state = State::new(cfg, tx);

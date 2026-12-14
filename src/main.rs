@@ -1,6 +1,9 @@
 //! speech-swap: a small hub that puts local speech engines behind one
 //! OpenAI-style API. Usage: `speech-swap CONFIG.toml`.
 
+// `Resp` is a whole HTTP response. Handlers return it as the error value on purpose.
+#![allow(clippy::result_large_err)]
+
 /// Writes one log line to stderr with a Unix time stamp.
 macro_rules! log {
     ($($arg:tt)*) => {{

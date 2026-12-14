@@ -1,5 +1,7 @@
 # speech-swap: design
 
+> **Update 2026-12-14.** This is the design of the first milestones (M0 to M2). The forced aligner (`http-align`, `POST /align`, `POST /v1/audio/alignments`, `GET /status`) and the pipelines (`qwen3-asr+align`) were removed. Engines give word times themselves (Cohere Transcribe 2.0 through `runners/transcribe-cpp`). Long plain audio goes to the engine in windows (`x-speech-swap-windows`). The text below keeps the old design as history. The README is the current description.
+
 Status: the hub is built. Phases M0 to M3 are done. The hub is in service on the M1 host since 2026-11-25 (phase M3).
 This document is the design from before the build. The README describes what the hub does now.
 
@@ -79,7 +81,7 @@ speech-swap/
     metrics.rs            # Prometheus text, written by hand
     logring.rs            # 256 KB ring buffer
     macos.rs              # sysctlbyname, host_statistics64, proc_pid_rusage
-  runners/fluidaudio/     # Swift runner with id + pcm_path + tokenTimings
+  runners/fluidaudio-runner/     # Swift runner with id + pcm_path + tokenTimings
   tests/
     planner_tests.rs      # example: "the two GPU engines are never resident together"
     e2e/                  # scripts with real clients against the real hub
@@ -339,7 +341,7 @@ Alternative without a swap: `parakeet+words` uses the token timings of FluidAudi
 
 ### 6.2 Parakeet TDT 0.6B v3 (FluidAudio 0.18.4, ANE)
 
-- A small Swift runner (in `runners/fluidaudio/`) with this protocol:
+- A small Swift runner (in `runners/fluidaudio-runner/`) with this protocol:
   - input: `{"id","pcm_path":"/…/ssw-<id>.pcm","sample_rate":16000}`, without base64;
   - output: `{"id","text","segments","words"?,"engine_ms"}` or `{"id","error"}`;
   - the runner emits the token timings of FluidAudio.

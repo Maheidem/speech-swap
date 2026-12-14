@@ -11,7 +11,7 @@ KEY=${KEY:?set KEY}
 LONG_WAV=${LONG_WAV:?set LONG_WAV}
 PT_WAV=${PT_WAV:?set PT_WAV}
 HUB_LOG=${HUB_LOG:?set HUB_LOG}
-MODEL=${MODEL:-Qwen3-ASR-1.7B}
+MODEL=${MODEL:-cohere-transcribe-2.0}
 fail=0
 
 state() { curl -s -m 5 -H "Authorization: Bearer $KEY" "$HUB/running" | python3 -c "

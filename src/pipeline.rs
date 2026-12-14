@@ -1,6 +1,5 @@
-//! The parts of the STT to align pipeline that need no engine:
-//! the RMS window cutter, the merge of window results, the cues and the
-//! SRT and VTT text. All functions are pure, except `frame_energies`, which
+//! The parts of the window flow that need no engine: the RMS window cutter,
+//! the join of window results, the cues and the SRT and VTT text. All functions are pure, except `frame_energies`, which
 //! reads a file.
 
 use std::io::{Read, Seek, SeekFrom};
@@ -23,7 +22,7 @@ pub fn frame_energies(path: &Path, offset: u64, len: u64, frame_samples: usize) 
     while done < total {
         let n = (total - done).min(frame_samples);
         file.read_exact(&mut buf[..n * 2])?;
-        let sum: f64 = buf[..n * 2].chunks_exact(2).map(|b| (i16::from_le_bytes([b[0], b[1]]) as f64).powi(2)).sum();
+        let sum: f64 = buf[..n * 2].as_chunks::<2>().0.iter().map(|b| (i16::from_le_bytes(*b) as f64).powi(2)).sum();
         out.push((sum / n as f64) as f32);
         done += n;
     }
@@ -77,19 +76,18 @@ pub struct Word {
 pub struct WindowResult {
     /// The start of the window in seconds.
     pub start_s: f64,
+    /// The end of the window in seconds.
+    pub end_s: f64,
     pub text: String,
     pub language: Option<String>,
+    /// The segments with times relative to the start of the window.
+    pub segments: Vec<Cue>,
     /// The words with times relative to the start of the window.
     pub words: Vec<Word>,
 }
 
-/// The indexes of the windows that need an align job: the windows with text.
-pub fn align_steps(texts: &[&str]) -> Vec<usize> {
-    texts.iter().enumerate().filter(|(_, t)| !t.trim().is_empty()).map(|(i, _)| i).collect()
-}
-
-/// Puts the times of all windows on one time line. Words that the aligner
-/// returns after the end of the window stay as they are.
+/// Joins the texts of all windows with one space and puts the word times on
+/// one time line. An empty window adds nothing.
 pub fn merge(results: &[WindowResult]) -> (String, Vec<Word>) {
     let text = results.iter().map(|r| r.text.trim()).filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" ");
     let words = results
@@ -99,13 +97,27 @@ pub fn merge(results: &[WindowResult]) -> (String, Vec<Word>) {
     (text, words)
 }
 
-/// The letters and digits of a token. The aligner drops all other marks,
+/// Puts the segments of all windows on one time line. A window with text and
+/// no segments gives one segment for the whole window.
+pub fn merge_segments(results: &[WindowResult]) -> Vec<Cue> {
+    let mut out = Vec::new();
+    for r in results {
+        if !r.segments.is_empty() {
+            out.extend(r.segments.iter().map(|c| Cue { start: r.start_s + c.start, end: r.start_s + c.end, text: c.text.clone() }));
+        } else if !r.text.trim().is_empty() {
+            out.push(Cue { start: r.start_s, end: r.end_s, text: r.text.trim().to_string() });
+        }
+    }
+    out
+}
+
+/// The letters and digits of a token. All other marks are dropped,
 /// also inside a token ("3.8" becomes "38").
 fn key(token: &str) -> String {
     token.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
 }
 
-/// The aligner drops the punctuation. This function gives the original
+/// A word list can lack the punctuation. This function gives the original
 /// tokens back (with their marks) when the tokens of the text match the
 /// words one to one. Otherwise it returns `None`.
 pub fn tokens_with_marks(text: &str, words: &[Word]) -> Option<Vec<String>> {
@@ -265,24 +277,45 @@ mod tests {
         assert_eq!(e[1], 0.0);
     }
 
-    #[test]
-    fn windows_without_text_get_no_align_step() {
-        assert_eq!(align_steps(&["a b", "", "  ", "c"]), [0, 3]);
-        assert_eq!(align_steps(&[]), Vec::<usize>::new());
+    fn window(start_s: f64, end_s: f64, text: &str, words: Vec<Word>) -> WindowResult {
+        WindowResult { start_s, end_s, text: text.into(), language: None, segments: vec![], words }
     }
 
     #[test]
     fn merge_adds_the_window_start_to_the_times() {
         let results = vec![
-            WindowResult { start_s: 0.0, text: "um dois".into(), language: None, words: vec![word("um", 0.5, 0.9), word("dois", 1.0, 1.4)] },
-            WindowResult { start_s: 24.5, text: " ".into(), language: None, words: vec![] },
-            WindowResult { start_s: 51.2, text: "três".into(), language: None, words: vec![word("três", 0.25, 0.75)] },
+            window(0.0, 24.5, "um dois", vec![word("um", 0.5, 0.9), word("dois", 1.0, 1.4)]),
+            window(24.5, 51.2, " ", vec![]),
+            window(51.2, 60.0, "três", vec![word("três", 0.25, 0.75)]),
         ];
         let (text, words) = merge(&results);
         assert_eq!(text, "um dois três");
         assert_eq!(words.len(), 3);
         assert_eq!((words[2].start, words[2].end), (51.45, 51.95));
         assert_eq!((words[0].start, words[1].end), (0.5, 1.4));
+    }
+
+    #[test]
+    fn merge_of_only_empty_windows_is_empty() {
+        let results = vec![window(0.0, 20.0, "", vec![]), window(20.0, 40.0, "  ", vec![])];
+        assert_eq!(merge(&results), (String::new(), vec![]));
+        assert!(merge_segments(&results).is_empty());
+        assert_eq!(merge(&[]), (String::new(), vec![]));
+    }
+
+    #[test]
+    fn segments_shift_by_the_window_start() {
+        let mut a = window(0.0, 20.0, "um", vec![]);
+        a.segments = vec![Cue { start: 1.0, end: 2.0, text: "um".into() }];
+        let b = window(20.0, 40.0, "", vec![]);
+        // No segments, but text: one segment for the whole window.
+        let c = window(40.0, 55.5, " dois ", vec![]);
+        let got = merge_segments(&[a, b, c]);
+        assert_eq!(got, [Cue { start: 1.0, end: 2.0, text: "um".into() }, Cue { start: 40.0, end: 55.5, text: "dois".into() }]);
+        let mut d = window(30.0, 50.0, "x", vec![]);
+        d.segments = vec![Cue { start: 0.5, end: 1.5, text: "x".into() }];
+        let got = merge_segments(&[d]);
+        assert_eq!((got[0].start, got[0].end), (30.5, 31.5));
     }
 
     #[test]
@@ -293,7 +326,7 @@ mod tests {
         // A token that is only a mark has no word.
         let got = tokens_with_marks("Cancela - o timer, atual.", &words).unwrap();
         assert_eq!(got.len(), 4);
-        // The aligner drops marks inside a token too.
+        // The marks inside a token too.
         let nums = vec![word("122400", 0.0, 1.0), word("Segundo", 1.0, 2.0)];
         assert_eq!(tokens_with_marks("122.400. Segundo,", &nums).unwrap(), ["122.400.", "Segundo,"]);
         // The counts differ: no result.

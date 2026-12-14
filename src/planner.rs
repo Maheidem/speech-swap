@@ -64,7 +64,7 @@ pub fn plan(target: usize, engines: &[EngineView], mem: &Mem) -> Plan {
     let held: u64 = others().filter(|(_, e)| e.res != Res::Unloaded).map(|(_, e)| e.cost_mb).sum();
     let fits = |freed: u64| {
         held - freed + cost <= mem.budget_mb
-            && mem.available_mb.map_or(true, |a| a + freed >= cost + mem.headroom_mb)
+            && mem.available_mb.is_none_or(|a| a + freed >= cost + mem.headroom_mb)
     };
     if fits(0) {
         return Plan::Load;
@@ -95,15 +95,15 @@ mod tests {
 
     const QWEN: usize = 0;
     const PARAKEET: usize = 1;
-    const ALIGNER: usize = 2;
+    const BIG: usize = 2;
 
     fn view(cost_mb: u64, res: Res, evict_cost: u32) -> EngineView {
         EngineView { cost_mb, res, evictable: res == Res::Idle, evict_cost, last_used: 0 }
     }
 
     /// The three engines of the M1 with the M0 costs.
-    fn m1(qwen: Res, parakeet: Res, aligner: Res) -> Vec<EngineView> {
-        let mut v = vec![view(2500, qwen, 5), view(300, parakeet, 9), view(3400, aligner, 1)];
+    fn m1(qwen: Res, parakeet: Res, big: Res) -> Vec<EngineView> {
+        let mut v = vec![view(2500, qwen, 5), view(300, parakeet, 9), view(3400, big, 1)];
         v[PARAKEET].evictable = false; // persistent
         v
     }
@@ -116,7 +116,7 @@ mod tests {
     fn an_engine_loads_when_it_fits() {
         let e = m1(Res::Unloaded, Res::Unloaded, Res::Unloaded);
         assert_eq!(plan(QWEN, &e, &mem(5200)), Plan::Load);
-        assert_eq!(plan(ALIGNER, &e, &mem(5200)), Plan::Load);
+        assert_eq!(plan(BIG, &e, &mem(5200)), Plan::Load);
     }
 
     #[test]
@@ -126,27 +126,27 @@ mod tests {
     }
 
     #[test]
-    fn parakeet_and_the_aligner_fit_together() {
-        assert_eq!(plan(ALIGNER, &m1(Res::Unloaded, Res::Idle, Res::Unloaded), &mem(5200)), Plan::Load);
+    fn parakeet_and_the_big_engine_fit_together() {
+        assert_eq!(plan(BIG, &m1(Res::Unloaded, Res::Idle, Res::Unloaded), &mem(5200)), Plan::Load);
     }
 
     #[test]
-    fn the_aligner_evicts_an_idle_qwen() {
+    fn the_big_engine_evicts_an_idle_qwen() {
         let e = m1(Res::Idle, Res::Idle, Res::Unloaded);
-        assert_eq!(plan(ALIGNER, &e, &mem(5200)), Plan::Evict(vec![QWEN]));
+        assert_eq!(plan(BIG, &e, &mem(5200)), Plan::Evict(vec![QWEN]));
     }
 
     #[test]
-    fn qwen_evicts_an_idle_aligner() {
+    fn qwen_evicts_an_idle_big_engine() {
         let e = m1(Res::Unloaded, Res::Idle, Res::Idle);
-        assert_eq!(plan(QWEN, &e, &mem(5200)), Plan::Evict(vec![ALIGNER]));
+        assert_eq!(plan(QWEN, &e, &mem(5200)), Plan::Evict(vec![BIG]));
     }
 
     #[test]
     fn a_busy_or_loading_engine_is_not_evicted() {
         for res in [Res::Busy, Res::Loading] {
             let e = m1(res, Res::Idle, Res::Unloaded);
-            assert!(matches!(plan(ALIGNER, &e, &mem(5200)), Plan::Wait(_)));
+            assert!(matches!(plan(BIG, &e, &mem(5200)), Plan::Wait(_)));
         }
     }
 
@@ -154,13 +154,13 @@ mod tests {
     fn an_engine_inside_its_minimum_resident_time_is_not_evicted() {
         let mut e = m1(Res::Idle, Res::Unloaded, Res::Unloaded);
         e[QWEN].evictable = false;
-        assert!(matches!(plan(ALIGNER, &e, &mem(5200)), Plan::Wait(_)));
+        assert!(matches!(plan(BIG, &e, &mem(5200)), Plan::Wait(_)));
     }
 
     #[test]
     fn the_planner_waits_for_an_engine_that_stops() {
         let e = m1(Res::Stopping, Res::Idle, Res::Unloaded);
-        assert!(matches!(plan(ALIGNER, &e, &mem(5200)), Plan::Wait(_)));
+        assert!(matches!(plan(BIG, &e, &mem(5200)), Plan::Wait(_)));
     }
 
     #[test]
@@ -182,7 +182,7 @@ mod tests {
     #[test]
     fn an_engine_above_the_budget_never_loads() {
         let e = m1(Res::Unloaded, Res::Unloaded, Res::Unloaded);
-        assert!(matches!(plan(ALIGNER, &e, &mem(3000)), Plan::Never(_)));
+        assert!(matches!(plan(BIG, &e, &mem(3000)), Plan::Never(_)));
     }
 
     #[test]
@@ -191,9 +191,9 @@ mod tests {
         m.available_mb = Some(2000); // Qwen needs 2500 + 400
         let e = m1(Res::Unloaded, Res::Unloaded, Res::Unloaded);
         assert!(matches!(plan(QWEN, &e, &m), Plan::Wait(_)));
-        // The idle aligner gives 3400 MB back: 2000 + 3400 >= 2900.
+        // The idle big gives 3400 MB back: 2000 + 3400 >= 2900.
         let e = m1(Res::Unloaded, Res::Unloaded, Res::Idle);
-        assert_eq!(plan(QWEN, &e, &m), Plan::Evict(vec![ALIGNER]));
+        assert_eq!(plan(QWEN, &e, &m), Plan::Evict(vec![BIG]));
     }
 
     #[test]
@@ -266,12 +266,12 @@ mod tests {
                 v.evictable = v.res == Res::Idle && i != PARAKEET;
             }
             let resident = |i: usize| e[i].res != Res::Unloaded;
-            assert!(!(resident(QWEN) && resident(ALIGNER)), "Qwen and the aligner are resident together at step {step}");
+            assert!(!(resident(QWEN) && resident(BIG)), "Qwen and the big are resident together at step {step}");
             let held: u64 = e.iter().filter(|v| v.res != Res::Unloaded).map(|v| v.cost_mb).sum();
             assert!(held <= m.budget_mb, "{held} MB resident at step {step}");
         }
-        // Qwen and the aligner got their turns: the swap works in both directions.
+        // Qwen and the big got their turns: the swap works in both directions.
         // Parakeet is persistent, so it loads one time.
-        assert!(loads[QWEN] > 10 && loads[ALIGNER] > 10 && loads[PARAKEET] == 1, "loads: {loads:?}");
+        assert!(loads[QWEN] > 10 && loads[BIG] > 10 && loads[PARAKEET] == 1, "loads: {loads:?}");
     }
 }

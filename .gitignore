@@ -3,3 +3,5 @@
 *.log
 .env
 *.local.toml
+.build/
+runners/transcribe-cpp/build/

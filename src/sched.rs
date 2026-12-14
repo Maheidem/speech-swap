@@ -10,7 +10,7 @@ use serde_json::json;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio::sync::oneshot;
 
-use crate::config::{Adapter, Config};
+use crate::config::Config;
 use crate::engine::{self, Cmd, Event, Fail, Output, Run};
 use crate::macos;
 use crate::planner::{self, EngineView, Mem, Plan, Res};
@@ -58,8 +58,6 @@ pub enum Query {
     Metrics,
     Health,
     Models,
-    /// The status body of the legacy aligner API (`GET /status`).
-    AlignStatus,
 }
 
 pub enum Msg {
@@ -230,7 +228,6 @@ impl Scheduler {
                     Query::Metrics => self.metrics_text(),
                     Query::Health => self.health_json(),
                     Query::Models => self.models_json(),
-                    Query::AlignStatus => self.align_status_json(),
                 });
             }
             Msg::Shutdown(_) => {}
@@ -357,7 +354,17 @@ impl Scheduler {
         }
     }
 
+    /// Ends a job. A broken engine is stopped: the next request starts it again.
     fn job_done(&mut self, idx: usize, running: Running, result: Result<Output, Fail>, now: Instant) {
+        let broken = matches!(result, Err(Fail::Broken(_)));
+        self.reply_job(idx, running, result, now);
+        if broken {
+            log!("engine {} is broken; the hub stops it", self.id(idx));
+            self.stop_engine(idx);
+        }
+    }
+
+    fn reply_job(&mut self, idx: usize, running: Running, result: Result<Output, Fail>, now: Instant) {
         let Running { q, started, preempting, abandoned, timed_out } = running;
         let class = q.job.class as usize;
         let run_s = (now - started).as_secs_f64();
@@ -399,7 +406,7 @@ impl Scheduler {
             Err(fail) => {
                 let message = match fail {
                     Fail::Cancelled => "the engine cancelled the request".to_string(),
-                    Fail::Error(message) => message,
+                    Fail::Error(message) | Fail::Broken(message) => message,
                 };
                 log!("job {} failed on {}: {message}", q.job.id, self.id(idx));
                 let _ = q.job.reply.send(Err(Reject { status: 500, code: "engine_error", message, retry_after: None }));
@@ -693,32 +700,8 @@ impl Scheduler {
         json!({"status": "ok", "engines": engines}).to_string()
     }
 
-    /// The shape that the subtitle-align server gives on `GET /status`.
-    /// Clients of that server use `uptime_s` as their health check.
-    fn align_status_json(&self) -> String {
-        let idx = (0..self.slots.len()).find(|&i| self.cfg.engines[i].adapter == Adapter::HttpAlign);
-        let id = idx.map(|i| self.id(i).to_string());
-        let (mut requests, mut errors) = (0u64, 0u64);
-        for ((model, _, _, code), n) in &self.counters.requests {
-            if Some(model) == id.as_ref() {
-                requests += *n;
-                if *code >= 400 {
-                    errors += *n;
-                }
-            }
-        }
-        json!({
-            "uptime_s": self.started.elapsed().as_secs(),
-            "model_loaded": idx.is_some_and(|i| self.slots[i].res != Res::Unloaded),
-            "requests": requests,
-            "errors": errors,
-            "version": env!("CARGO_PKG_VERSION"),
-        })
-        .to_string()
-    }
-
     fn models_json(&self) -> String {
-        let mut data: Vec<_> = (0..self.slots.len())
+        let data: Vec<_> = (0..self.slots.len())
             .map(|i| {
                 let cfg = &self.cfg.engines[i];
                 json!({
@@ -727,22 +710,13 @@ impl Scheduler {
                     "created": 0,
                     "owned_by": "speech-swap",
                     "speech_swap": {
-                        "kind": if cfg.adapter == Adapter::HttpAlign { "aligner" } else { "stt" },
+                        "kind": "stt",
                         "aliases": cfg.aliases,
                         "resident": self.slots[i].res != Res::Unloaded,
                     },
                 })
             })
             .collect();
-        data.extend(self.cfg.pipelines.iter().map(|p| {
-            json!({
-                "id": p.id,
-                "object": "model",
-                "created": 0,
-                "owned_by": "speech-swap",
-                "speech_swap": {"kind": "pipeline", "aliases": p.aliases, "steps": [p.stt, p.align], "resident": false},
-            })
-        }));
         json!({"object": "list", "data": data}).to_string()
     }
 
@@ -850,17 +824,52 @@ mod tests {
         assert_eq!(h.n, 2);
     }
 
-    #[tokio::test]
-    async fn the_status_body_has_the_shape_of_the_legacy_aligner_api() {
-        let text = "[server]\nlisten='127.0.0.1:1'\ntmp_dir='/tmp/ssw-test'\nopen=true\n[[engines]]\nid='a'\nadapter='jsonl'\ncmd=['x']\ncost_mb=1\n";
-        let tx = start(Arc::new(crate::config::Config::parse(text).unwrap()));
+    /// A fake `jsonl` runner. It answers each request with `reply`.
+    fn fake_runner_config(reply: &str) -> Arc<Config> {
+        let script = format!(
+            r#"echo '{{"ready":true}}'; while read l; do f=${{l#*\"file\":\"}}; f=${{f%%\"*}}; printf '{reply}\n' "$f"; done"#
+        );
+        let text = format!(
+            "[server]\nlisten='127.0.0.1:1'\ntmp_dir='/tmp/ssw-test'\nopen=true\n[[engines]]\nid='a'\nadapter='jsonl'\ncmd=['/bin/sh','-c',\"{}\"]\ncost_mb=1\n",
+            script.replace('\\', "\\\\").replace('"', "\\\"")
+        );
+        Arc::new(Config::parse(&text).unwrap())
+    }
+
+    async fn ask(tx: &UnboundedSender<Msg>, query: Query) -> serde_json::Value {
         let (reply, rx) = oneshot::channel();
-        tx.send(Msg::Query(Query::AlignStatus, reply)).unwrap();
-        let v: serde_json::Value = serde_json::from_str(&rx.await.unwrap()).unwrap();
-        assert!(v["uptime_s"].is_u64());
-        assert_eq!(v["model_loaded"], false);
-        assert_eq!(v["requests"], 0);
-        assert_eq!(v["errors"], 0);
-        assert_eq!(v["version"], env!("CARGO_PKG_VERSION"));
+        tx.send(Msg::Query(query, reply)).unwrap();
+        serde_json::from_str(&rx.await.unwrap()).unwrap()
+    }
+
+    async fn run_one(tx: &UnboundedSender<Msg>, id: u64) -> Result<Done, Reject> {
+        let (reply, rx) = oneshot::channel();
+        let run = Run { job: id, wav: "/tmp/x.wav".into(), data_offset: 44, data_len: 64, language: None, prompt: None };
+        tx.send(Msg::Submit(Job { id, engine: 0, class: 1, key: "k".into(), allow_fallback: false, aging: false, run, reply })).unwrap();
+        rx.await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_device_error_gives_500_and_the_engine_restarts_on_the_next_request() {
+        let tx = start(fake_runner_config(r#"{"file":"%s","error":"gpu lost","kind":"device"}"#));
+        let err = run_one(&tx, 1).await.err().expect("the job fails");
+        assert_eq!((err.status, err.code), (500, "engine_error"));
+        // The scheduler stopped the engine. It is stopping or unloaded, and it is not idle.
+        let state = ask(&tx, Query::Running).await["engines"][0]["state"].as_str().unwrap().to_string();
+        assert!(state == "stopping" || state == "unloaded", "state {state}");
+        // The next request starts the engine again (a second load) and fails the same way.
+        let err = run_one(&tx, 2).await.err().expect("the job fails");
+        assert_eq!(err.code, "engine_error");
+        let running = ask(&tx, Query::Running).await;
+        assert_eq!(running["engines"][0]["loads"], 2, "{running}");
+    }
+
+    #[tokio::test]
+    async fn a_plain_error_keeps_the_engine_loaded() {
+        let tx = start(fake_runner_config(r#"{"file":"%s","error":"bad audio"}"#));
+        assert_eq!(run_one(&tx, 1).await.err().expect("fails").code, "engine_error");
+        assert_eq!(run_one(&tx, 2).await.err().expect("fails").code, "engine_error");
+        let running = ask(&tx, Query::Running).await;
+        assert_eq!(running["engines"][0]["loads"], 1, "{running}");
     }
 }

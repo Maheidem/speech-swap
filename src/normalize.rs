@@ -82,39 +82,6 @@ pub fn language(raw: Option<&str>, extra: &HashMap<String, String>) -> Option<St
     None
 }
 
-/// Decodes standard base64. Line breaks and spaces are skipped. `None` means
-/// the text is not valid base64.
-pub fn base64_decode(input: &str) -> Option<Vec<u8>> {
-    let mut out = Vec::with_capacity(input.len() * 3 / 4);
-    let (mut acc, mut bits, mut pad) = (0u32, 0u32, 0usize);
-    for c in input.bytes() {
-        let v = match c {
-            b'A'..=b'Z' => c - b'A',
-            b'a'..=b'z' => c - b'a' + 26,
-            b'0'..=b'9' => c - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
-            b'=' => {
-                pad += 1;
-                continue;
-            }
-            b'\n' | b'\r' | b' ' => continue,
-            _ => return None,
-        };
-        if pad > 0 {
-            return None;
-        }
-        acc = acc << 6 | v as u32;
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((acc >> bits) as u8);
-            acc &= (1 << bits) - 1;
-        }
-    }
-    (pad <= 2).then_some(out)
-}
-
 /// The position of the samples in a WAV file.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WavData {
@@ -252,15 +219,6 @@ mod tests {
         assert_eq!(language(None, &HashMap::new()), None);
         assert_eq!(lang("Klingon"), None);
         assert_eq!(lang("12"), None);
-    }
-
-    #[test]
-    fn base64_decodes_known_values() {
-        for (text, expect) in [("", ""), ("Zg==", "f"), ("Zm8=", "fo"), ("Zm9v", "foo"), ("Zm9vYmFy", "foobar"), ("Zm9v\nYmFy", "foobar")] {
-            assert_eq!(base64_decode(text).unwrap(), expect.as_bytes());
-        }
-        assert!(base64_decode("Zm9v!").is_none());
-        assert!(base64_decode("Zg==Zg").is_none());
     }
 
     #[test]

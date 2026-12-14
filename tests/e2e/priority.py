@@ -1,8 +1,8 @@
-"""Priority under the pipeline (M2 test I).
+"""Priority under a long job.
 
-A pipeline request runs on a long file (class 2). While it runs:
+A request for word times runs on a long file (class 2, in windows). While it runs:
   - a Wyoming client sends one Parakeet clip every 10 s (class 0). They must stay fast.
-  - when the aligner has work, one class-1 request goes to Qwen. The script records how long it waits.
+  - when the engine has work, one class-1 request goes to the same engine. The script records how long it waits.
 The script prints a timeline of the engine states, the Parakeet clip times and the class-1 time.
 
   python3 priority.py --hub URL --key KEY --file long.wav --clips DIR --wyoming-port 10380 --out result.json
@@ -27,20 +27,20 @@ def main():
     ap.add_argument("--file", required=True)
     ap.add_argument("--clips", required=True)
     ap.add_argument("--wyoming-port", type=int, required=True)
-    ap.add_argument("--aligner", default="Qwen3-ForcedAligner-0.6B")
+    ap.add_argument("--model", default="cohere-transcribe-2.0")
     ap.add_argument("--out")
     a = ap.parse_args()
     t0 = time.time()
     now = lambda: round(time.time() - t0, 1)
-    res = {"timeline": [], "parakeet": [], "class1": None, "pipeline": None}
+    res = {"timeline": [], "parakeet": [], "class1": None, "long": None}
     done = threading.Event()
     clips = sorted(glob.glob(os.path.join(a.clips, "*.wav")))
 
-    def pipeline():
+    def long_job():
         status, hdr, body = lib.post_audio(a.hub, a.key, "/v1/audio/transcriptions",
-                                           [("model", "qwen3-asr+align"), ("response_format", "verbose_json"),
+                                           [("model", a.model), ("response_format", "verbose_json"),
                                             ("timestamp_granularities[]", "word")], a.file)
-        res["pipeline"] = {"status": status, "end_s": now(), "words": len(json.loads(body).get("words", [])) if status == 200 else None}
+        res["long"] = {"status": status, "end_s": now(), "words": len(json.loads(body).get("words", [])) if status == 200 else None}
         done.set()
 
     def parakeet():
@@ -54,11 +54,11 @@ def main():
     def class1():
         t = time.time()
         status, hdr, body = lib.post_audio(a.hub, a.key, "/v1/audio/transcriptions",
-                                           [("model", "Qwen3-ASR-1.7B"), ("language", "pt")], clips[0])
+                                           [("model", a.model), ("language", "pt")], clips[0])
         res["class1"] = {"sent_at_s": round(t - t0, 1), "answer_s": round(time.time() - t, 2), "status": status,
                          "wait_ms": hdr.get("x-speech-swap-wait-ms"), "run_ms": hdr.get("x-speech-swap-run-ms")}
 
-    threading.Thread(target=pipeline, daemon=True).start()
+    threading.Thread(target=long_job, daemon=True).start()
     threading.Thread(target=parakeet, daemon=True).start()
     sent = False
     last = None
@@ -70,8 +70,8 @@ def main():
         if line != last:
             res["timeline"].append({"at_s": now(), **line})
             last = line
-        al = states.get(a.aligner, ("unloaded", 0))
-        if not sent and al[0] in ("busy", "idle") and al[1] > 0 or (not sent and al[0] == "busy"):
+        al = states.get(a.model, ("unloaded", 0))
+        if not sent and al[0] == "busy":
             sent = True
             threading.Thread(target=class1, daemon=True).start()
         time.sleep(0.5)
@@ -83,9 +83,9 @@ def main():
         json.dump(res, open(a.out, "w"), indent=1, ensure_ascii=False)
     for row in res["timeline"]:
         print(row)
-    print("pipeline", res["pipeline"])
+    print("long job", res["long"])
     print("parakeet clips (class 0)", res["parakeet_summary"])
-    print("class-1 Qwen request", res["class1"])
+    print("class-1 request", res["class1"])
 
 
 if __name__ == "__main__":

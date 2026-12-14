@@ -24,6 +24,19 @@ func arg(_ name: String) -> String? {
     return a[i + 1]
 }
 
+// Reads a byte range of 16 kHz mono 16-bit little-endian PCM from a WAV file.
+// The hub sends `offset` and `len` (the data chunk, or a window of it).
+func readSlice(path: String, offset: UInt64, len: Int) throws -> [Float] {
+    let fh = try FileHandle(forReadingFrom: URL(fileURLWithPath: path))
+    defer { try? fh.close() }
+    try fh.seek(toOffset: offset)
+    let data = try fh.read(upToCount: len) ?? Data()
+    let n = data.count / 2
+    return data.withUnsafeBytes { raw -> [Float] in
+        (0..<n).map { Float(Int16(littleEndian: raw.loadUnaligned(fromByteOffset: $0 * 2, as: Int16.self))) / 32768 }
+    }
+}
+
 func ms(_ t0: Date) -> Double { Date().timeIntervalSince(t0) * 1000 }
 
 let modelsDir = arg("--models").map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath) }
@@ -62,7 +75,13 @@ while let line = readLine() {
     let lang = (msg["language"] as? String).flatMap { Language(rawValue: $0) }
     do {
         let t = Date()
-        let samples = try converter.resampleAudioFile(path: file)
+        // With offset and len the runner reads only that slice. Without them it reads the whole file.
+        let samples: [Float]
+        if let off = (msg["offset"] as? NSNumber)?.uint64Value, let len = (msg["len"] as? NSNumber)?.intValue {
+            samples = try readSlice(path: file, offset: off, len: len)
+        } else {
+            samples = try converter.resampleAudioFile(path: file)
+        }
         var state = TdtDecoderState.make(decoderLayers: await asr.decoderLayerCount)
         let r = try await asr.transcribe(samples, decoderState: &state, language: lang)
         var text = r.text

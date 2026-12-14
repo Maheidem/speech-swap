@@ -1,4 +1,5 @@
 // swift-tools-version: 6.2
+// The folder name must not be `fluidaudio`: SwiftPM takes it as the package id, and that clashes with the dependency FluidAudio.
 // FluidAudio runner for scripts/stt-lab.py (proc line protocol).
 import PackageDescription
 

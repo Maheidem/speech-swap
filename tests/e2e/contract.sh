@@ -34,27 +34,27 @@ post() {
 "$FFMPEG" -nostdin -loglevel error -y -i "$PT_WAV" -c:a aac "$W/clip.m4a"
 head -c 105000000 /dev/zero > "$W/big.bin"
 
-post 200 "1 wav + bearer + prompt + language=pt" -F "file=@$PT_WAV" -F model=Qwen3-ASR-1.7B -F language=pt -F "prompt=comandos de casa" "$U"
-post 200 "2 raw ogg/opus + language=pt + prompt" -F "file=@$W/note.ogg;type=audio/ogg" -F model=Qwen3-ASR-1.7B -F language=pt -F "prompt=comandos de casa" "$U"
-post 200 "3 wav + temperature=0" -F "file=@$PT_WAV" -F model=Qwen3-ASR-1.7B -F temperature=0 "$U"
-post 200 "4 language=English on the English clip" -F "file=@$EN_WAV" -F model=Qwen3-ASR-1.7B -F language=English "$U"
-post 200 "5 no language on the English clip" -F "file=@$EN_WAV" -F model=Qwen3-ASR-1.7B "$U"
-post 200 "6a mp3" -F "file=@$W/clip.mp3" -F model=Qwen3-ASR-1.7B -F language=pt-BR "$U"
-post 200 "6b m4a" -F "file=@$W/clip.m4a" -F model=Qwen3-ASR-1.7B -F language=pt-BR "$U"
-post 200 "7 response_format=text" -F "file=@$PT_WAV" -F model=Qwen3-ASR-1.7B -F response_format=text "$U"
+post 200 "1 wav + bearer + prompt + language=pt" -F "file=@$PT_WAV" -F model=cohere-transcribe-2.0 -F language=pt -F "prompt=comandos de casa" "$U"
+post 200 "2 raw ogg/opus + language=pt + prompt" -F "file=@$W/note.ogg;type=audio/ogg" -F model=cohere-transcribe-2.0 -F language=pt -F "prompt=comandos de casa" "$U"
+post 200 "3 wav + temperature=0" -F "file=@$PT_WAV" -F model=cohere-transcribe-2.0 -F temperature=0 "$U"
+post 200 "4 language=English on the English clip" -F "file=@$EN_WAV" -F model=cohere-transcribe-2.0 -F language=English "$U"
+post 200 "5 no language on the English clip" -F "file=@$EN_WAV" -F model=cohere-transcribe-2.0 "$U"
+post 200 "6a mp3" -F "file=@$W/clip.mp3" -F model=cohere-transcribe-2.0 -F language=pt-BR "$U"
+post 200 "6b m4a" -F "file=@$W/clip.m4a" -F model=cohere-transcribe-2.0 -F language=pt-BR "$U"
+post 200 "7 response_format=text" -F "file=@$PT_WAV" -F model=cohere-transcribe-2.0 -F response_format=text "$U"
 post 404 "8 unknown model" -F "file=@$PT_WAV" -F model=does-not-exist "$U"
-post 413 "9 oversize (105 MB)" -F "file=@$W/big.bin" -F model=Qwen3-ASR-1.7B "$U"
+post 413 "9 oversize (105 MB)" -F "file=@$W/big.bin" -F model=cohere-transcribe-2.0 "$U"
 post 200 "extra: parakeet + verbose_json + timestamp_granularities" -F "file=@$PT_WAV" -F model=parakeet-tdt-0.6b-v3 -F response_format=verbose_json -F "timestamp_granularities[]=word" -F language=pt "$U"
-post 200 "extra: srt (Qwen has an aligner, so the hub runs the pipeline; it needs the aligner in the config)" -F "file=@$PT_WAV" -F model=Qwen3-ASR-1.7B -F response_format=srt "$U"
+post 200 "extra: srt (cues from the word times of the engine)" -F "file=@$PT_WAV" -F model=cohere-transcribe-2.0 -F response_format=srt "$U"
 echo "this is not audio" > "$W/x.txt"
-post 400 "extra: not audio" -F "file=@$W/x.txt;filename=x.mp3" -F model=Qwen3-ASR-1.7B "$U"
+post 400 "extra: not audio" -F "file=@$W/x.txt;filename=x.mp3" -F model=cohere-transcribe-2.0 "$U"
 
 # wrong key: no Authorization header from post(), so call curl here
-code=$(timeout 60 curl -s -m 50 -o "$W/body" -w '%{http_code}' -H "Authorization: Bearer wrong-key" -F "file=@$PT_WAV" -F model=Qwen3-ASR-1.7B "$U")
+code=$(timeout 60 curl -s -m 50 -o "$W/body" -w '%{http_code}' -H "Authorization: Bearer wrong-key" -F "file=@$PT_WAV" -F model=cohere-transcribe-2.0 "$U")
 printf '\n--- 10 wrong key (expect 401)\nstatus %s\n%s\n' "$code" "$(head -c 400 "$W/body")"
 [ "$code" = 401 ] || { echo "MISMATCH"; fail=1; }
 
-printf '\n--- 11 GET /v1/models (expect 200 and both ids)\n'
+printf '\n--- 11 GET /v1/models (expect 200 and the model ids)\n'
 code=$(timeout 30 curl -s -m 20 -o "$W/body" -w '%{http_code}' -H "Authorization: Bearer $KEY" "$HUB/v1/models")
 printf 'status %s\n%s\n' "$code" "$(head -c 900 "$W/body")"
 [ "$code" = 200 ] || { echo "MISMATCH"; fail=1; }
@@ -62,4 +62,5 @@ printf 'status %s\n%s\n' "$code" "$(head -c 900 "$W/body")"
 printf '\n--- GET /health, /running\n'
 timeout 20 curl -s -m 10 "$HUB/health"; echo
 timeout 20 curl -s -m 10 -H "Authorization: Bearer $KEY" "$HUB/running"; echo
+[ $fail = 0 ] && echo "RESULT PASS" || echo "RESULT FAIL"
 exit $fail

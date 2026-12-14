@@ -1,4 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
+# The M1 runs an older macOS than the build Mac. Set before project().
+set(CMAKE_OSX_DEPLOYMENT_TARGET "14.0" CACHE STRING "Oldest macOS that runs the binary")
 project(cohere_runner CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

@@ -72,7 +72,7 @@ speech-swap/
       lifecycle.rs        # EnsureReady, TTL, health, process group kill
     engines/
       speech_worker.rs    # speech.cpp JSONL protocol 4
-      jsonl.rs            # hub-jsonl v1 protocol (FluidAudio runner)
+      jsonl.rs            # hub-jsonl v1 protocol (Cohere runners)
       http_align.rs       # aligner service (local HTTP)
       http_openai.rs      # reserve: an OpenAI-style HTTP engine
     pipeline.rs           # stt -> align, in phases
@@ -81,7 +81,8 @@ speech-swap/
     metrics.rs            # Prometheus text, written by hand
     logring.rs            # 256 KB ring buffer
     macos.rs              # sysctlbyname, host_statistics64, proc_pid_rusage
-  runners/fluidaudio-runner/     # Swift runner with id + pcm_path + tokenTimings
+  runners/transcribe-cpp/        # Cohere Full and Nano on GGUF, with word times
+  runners/cohere-coreml-runner/  # Swift runner, Cohere Nano on Core ML (ANE), with word times
   tests/
     planner_tests.rs      # example: "the two GPU engines are never resident together"
     e2e/                  # scripts with real clients against the real hub
@@ -119,7 +120,7 @@ speech-swap/
                                           v
                                [supervisors]
                                 - speech_worker --stdin/stdout JSONL p4--> speech.cpp worker, Qwen3-ASR-1.7B Q8_0 (Metal GPU)
-                                - jsonl         --stdin/stdout v1------> FluidAudio runner, Parakeet v3 (ANE)
+                                - jsonl         --stdin/stdout v1------> Cohere Core ML runner, Nano (ANE)
                                 - http_align    --HTTP on loopback-----> aligner service (MLX, GPU)
                                [metrics] [log ring 256 KB] [phys_footprint sampler per pid]
 ```
@@ -186,7 +187,7 @@ The hub never holds a full audio file in RAM, except for Wyoming. There, the PCM
    5. A value that is not in the table becomes `auto`, and the hub writes a warning. It is not an error.
 3. **An absent language means `auto`.** The hub always sends the language field to the engine. Thus the default language of an engine never applies silently.
 4. **Whitelist per engine:** the hub sends only the fields in the `fields` list of the engine and drops the others.
-5. **Parakeet:** it has no language input. The hub ignores `language` for it and returns the requested language in the response.
+5. **Cohere Nano on Core ML:** the runtime has no language detection. Without a request language, the runner uses its `--language` value (`pt` on the M1).
 6. **Auth:** Bearer or `x-api-key`, with many keys. If no key is configured, the hub accepts only a loopback bind.
 7. **Errors:** the body has the two common shapes, `{"error":{message,type,param,code},"detail":"..."}`, because clients read different shapes. A client fault gives 4xx, never 500: 400 (decode), 401, 404 (model), 413 (size). A full queue gives 503 with `Retry-After`.
 
@@ -241,7 +242,7 @@ The hub never holds a full audio file in RAM, except for Wyoming. There, the PCM
 | Engine | `parallel` | Reason |
 |---|---|---|
 | speech.cpp worker (Qwen) | 1 | The worker runs one job at a time. The hub sends the `transcribe` of the next job **only after** the `end` of the current job. Thus the FIFO of the worker never overrides the priority of the hub. |
-| FluidAudio runner | 1 | Default value. It runs on the ANE and does not compete with the Qwen engine for the GPU. |
+| Cohere Core ML runner | 1 | Default value. It runs on the ANE and does not compete with the GPU engines. |
 | aligner service | 1 | It answers 503 when it is busy. |
 | Global | no limit | The two GPU engines are never resident together, so they do not compete. |
 
@@ -252,20 +253,20 @@ The hub decides from `phys_footprint`, never from RSS. On the M1 Air, `ps` showe
 | Engine | Configured cost (`cost_mb`) | Source |
 |---|---|---|
 | Qwen3-ASR-1.7B Q8_0 (speech.cpp) | 2400 | 2181 MB phys_footprint, measured on an 8 GB M1 Air |
-| Parakeet v3 (FluidAudio) | 300 | 101 MB RSS measured, plus a reserve for the ANE, which RSS does not show. **A guess.** |
+| Cohere Nano on Core ML | 300 | 140 MiB phys_footprint and 288 MB RSS at the peak, measured on the M1 (2026-12-15). ANE memory does not show in these values. |
 | Qwen3-ForcedAligner (MLX) | 3300 | 1.35-3.3 GB per call in a load test, measured on an 8 GB M1 Air |
 
 - `engine_budget_mb = 5200`. **Hypothesis:** 8192 MB minus about 3000 MB for macOS, the hub and ffmpeg. Phase M0 calibrates it.
 - Possible sets:
-  - {Parakeet, Qwen} = 2700 MB: fits.
-  - {Parakeet, aligner} = 3600 MB: fits.
+  - {Nano Core ML, Qwen} = 2700 MB: fits.
+  - {Nano Core ML, aligner} = 3600 MB: fits.
   - {Qwen, aligner} = 5700 MB > 5200 MB: **never resident together**. This pair caused 1% free RAM and 876 MB of swap in a test.
 - **Learned cost:** `cost = max(cost_mb, highest phys_footprint peak seen)`. The hub samples each child every 1 s during a job (`proc_pid_rusage`, `ri_phys_footprint`). The hub uses the maximum and **not** a moving average. A moving average makes the aligner peaks look smaller than they are.
 
 **Live gate before each load** (all three conditions must pass):
 
 1. `resident_cost + cost(new) <= engine_budget_mb` (after the planned evictions).
-2. `available_mb >= cost(new) + headroom_mb` (headroom 400). `available_mb = (free + inactive + purgeable) × page size`, from `host_statistics64(HOST_VM_INFO64)`.
+2. `available_mb >= cost(new) + headroom_mb` (headroom 400). `available_mb = max(free + inactive + purgeable, free + speculative + purgeable + file-backed) × page size`, from `host_statistics64(HOST_VM_INFO64)` (`available_pages` in `src/macos.rs`). File-backed pages are file cache, which macOS drops when a process needs memory. When a load waits, the hub logs one line: `engine X: the load waits: <reason> (available N MB, cost M MB)`.
 3. `kern.memorystatus_vm_pressure_level == 1` (normal).
 
 The hub polls `kern.memorystatus_vm_pressure_level` and `vm.swapusage` every 2 s.
@@ -282,16 +283,16 @@ When the head of the queue of model M has no ready engine:
 3. If the gate fails, the hub builds the eviction set from the resident engines that are not persistent, **idle**, and have no queued job of an equal or better class. The order is `evict_cost` ascending, then `last_used` ascending. The hub takes the smallest prefix that frees sufficient MB and checks the gate again.
 4. If the only candidates are busy, the job waits. A batch job never evicts an engine that has class 0 or class 1 work in its queue.
 5. **Anti-thrash:** `min_resident_s = 20` after a load, except in critical pressure. The hub empties the full aligner queue before it goes back to the Qwen engine.
-6. **TTL:** Qwen `ttl_s = 0` (resident by default), aligner 120 s, Parakeet `persistent`.
+6. **TTL:** Qwen `ttl_s = 0` (resident by default), aligner 120 s, Nano Core ML `persistent`. A `persistent` engine loads at hub start, so the first voice request does not pay the load and the warm-up.
 7. **Unload:**
    - worker and runner: the hub closes stdin, and the worker exits with 0;
    - HTTP child: SIGTERM to the process group, then SIGKILL after 5 s.
 8. **Cold start cost:**
    - Qwen: about 2.0 s to health for the server form, measured on an 8 GB M1 Air. The worker form was **not measured**.
-   - Parakeet: 170-484 ms, measured on an 8 GB M1 Air.
+   - Nano Core ML: 0.54-0.7 s plus a warm-up of about 4.4 s, measured on an 8 GB M1 Air. The first start from a new model folder compiles for the ANE: 58-62 s, one time.
    - aligner: **unknown**.
 
-**Voice fallback (opt-in per key):** if a class 0 job for the Qwen engine has an estimated wait above `fallback_after_ms` (1500), and the key has `allow_fallback = true`, the job goes to Parakeet on the ANE. The hub counts each case in `ssw_fallback_total` and puts the real `"model"` in the response. Risk: Parakeet has no language setting and writes English for some non-English commands. In the bench on an 8 GB M1 Air, its WER was 0.213 against 0.168 for Qwen (Brazilian Portuguese voice commands).
+**Voice fallback (opt-in per key):** a class 0 job from a key with `allow_fallback = true` goes to the `fallback` engine of its model when its engine cannot start it at once (`submit` in `src/sched.rs`). "At once" means: the queue of the engine is empty, and the engine is idle or runs a batch job that it can preempt. There is no wait estimate and no `fallback_after_ms` setting. The hub counts each case in `ssw_fallback_total` and puts the real model in the response header `x-speech-swap-model` (seen 2026-12-15). On the M1, Cohere Full has the fallback `cohere-transcribe-2.0-nano-coreml`. No live key has `allow_fallback`, and Wyoming jobs send `allow_fallback: false` (`src/wyoming.rs`). Thus no live client uses the fallback (checked 2026-12-15).
 
 ### 5.5 Windows for long plain audio (present state)
 
@@ -307,7 +308,7 @@ When the head of the queue of model M has no ready engine:
 
 - The engine gives the word times. There is no aligner, no pipeline and no `word_timestamps_via`.
 - `verbose_json` with `timestamp_granularities[]=word` returns `words[]`. SRT and VTT cues are built from the words.
-- Cohere Transcribe 2.0 gives words from the runner `runners/transcribe-cpp`. Parakeet gives token times.
+- Cohere Transcribe 2.0 gives words from the runners `runners/transcribe-cpp` and `runners/cohere-coreml-runner`.
 
 ---
 
@@ -329,14 +330,18 @@ When the head of the queue of model M has no ready engine:
 - Whitelist: `language`, `prompt`. No other field.
 - **Change in the engine:** none.
 
-### 6.2 Parakeet TDT 0.6B v3 (FluidAudio 0.18.4, ANE)
+### 6.2 Cohere Transcribe 2.0 Nano on Core ML (ANE), since 2026-12-15
 
-- A small Swift runner (in `runners/fluidaudio-runner/`) with this protocol:
-  - input: `{"id","pcm_path":"/…/ssw-<id>.pcm","sample_rate":16000}`, without base64;
-  - output: `{"id","text","segments","words"?,"engine_ms"}` or `{"id","error"}`;
-  - the runner emits the token timings of FluidAudio.
-- The ready line is `{"ready":true,"load_ms":…}`.
-- `persistent = true`, `fields = []`, `lang_form = "none"`.
+- A Swift runner (in `runners/cohere-coreml-runner/`). It vendors the Whisper Notes runtime at commit ffb39307 of github.com/WhisperNotesHQ/cohere-transcribe-2-nano-coreml (Apache 2.0).
+- Weights: HF `whispernotes/cohere-transcribe-2-nano-coreml`, revision 212777cb. The model folder comes from the upstream `prepare.py`, profile M5.
+- Protocol (`jsonl` adapter):
+  - input: `{"file","offset"?,"len"?,"language"?}`;
+  - output: `{"file","text","language","words","segments","engine_ms"}` or `{"file","error"}`. A Core ML error adds `"kind":"device"`.
+- The language is the request `language`, else `--language` (`pt`). The runtime has no language detection.
+- One request holds 20 ms to 35 s of audio.
+- Before the ready line `{"ready":true,"load_ms":…}`, the runner warms up the 3 encoder input lengths (up to 5, 15 and 35 s) with quiet noise of 4, 10 and 30 s.
+- `persistent = true`, `fields = ["language"]`, `cost_mb = 300`, `ready_timeout_s = 120`.
+- Parakeet TDT 0.6B v3 (FluidAudio) had this role until 2026-12-15. Its runner was removed.
 
 ### 6.3 Qwen3-ForcedAligner-0.6B (aligner service, MLX)
 
@@ -379,7 +384,7 @@ class = 2
 name = "voice-assistant"
 key_env = "SSW_KEY_VOICE"
 class = 0
-allow_fallback = true             # opt-in: Cohere -> Parakeet when the wait is long
+allow_fallback = true             # opt-in: Cohere Full -> Nano Core ML when Full cannot start at once
 [[keys]]
 name = "admin"
 key_env = "SSW_KEY_ADMIN"
@@ -425,8 +430,7 @@ evict_cost        = 5
 ttl_s             = 0              # resident by default
 parallel          = 1
 fields            = ["language"]
-fallback          = "parakeet-tdt-0.6b-v3"
-fallback_after_ms = 1500           # class 0 only, and only a key with allow_fallback
+fallback          = "cohere-transcribe-2.0-nano-coreml"   # class 0 only, and only a key with allow_fallback
 
 [[engines]]
 id       = "cohere-transcribe-2.0-nano"
@@ -441,21 +445,21 @@ ttl_s      = 0
 fields     = ["language"]
 
 [[engines]]
-id       = "parakeet-tdt-0.6b-v3"
-aliases  = ["parakeet"]
+id       = "cohere-transcribe-2.0-nano-coreml"
+aliases  = ["cohere-nano-coreml"]
 kind     = "stt"
 adapter  = "jsonl"
-cmd      = ["/path/to/fluidaudio-runner"]
-ready_timeout_s = 30
+cmd      = ["/path/to/cohere-coreml-runner", "--root", "/path/to/models/cohere-coreml/M5", "--language", "pt"]
+ready_timeout_s = 120              # the first start from a new folder compiles for about 60 s
 cost_mb    = 300
 persistent = true
 parallel   = 1
-fields     = []
+fields     = ["language"]
 
 [[wyoming]]
 listen        = "0.0.0.0:10300"
 default_model = "cohere-transcribe-2.0"
-models        = ["cohere-transcribe-2.0", "parakeet-tdt-0.6b-v3"]
+models        = ["cohere-transcribe-2.0", "cohere-transcribe-2.0-nano-coreml"]
 languages     = ["pt", "pt-BR", "en"]
 ```
 
@@ -558,7 +562,7 @@ Scope: the `http-align` adapter, `POST /v1/audio/alignments`, the legacy `POST /
 ## 10. Risks
 
 - The 3-6 MB idle estimate came from a Linux bench. M0 measures it on macOS.
-- ANE memory does not show in RSS or in phys_footprint. The 300 MB cost of Parakeet is a guess. Only the live gate protects the host.
+- ANE memory does not show in RSS or in phys_footprint. The 300 MB cost of Nano Core ML is a guess. Only the live gate protects the host.
 - The 3300 MB peak of the MLX aligner is the worst value **seen**, not a limit. The learned cost reacts only after the event.
 - `engine_budget_mb = 5200` and `headroom_mb = 400` are hypotheses. A wrong value causes swap or too many evictions.
 - The speech.cpp worker uses protocol 4 of a young project. An upgrade can break the adapter. The hub refuses a different protocol, but then the service stops.

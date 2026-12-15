@@ -2,6 +2,8 @@
 
 > **Update 2026-12-14.** This is the design of the first milestones (M0 to M2). The forced aligner (`http-align`, `POST /align`, `POST /v1/audio/alignments`, `GET /status`) and the pipelines (`qwen3-asr+align`) were removed. Engines give word times themselves (Cohere Transcribe 2.0 through `runners/transcribe-cpp`). Long plain audio goes to the engine in windows (`x-speech-swap-windows`). The text below keeps the old design as history. The README is the current description.
 
+> **Update 2026-12-15.** The `speech-worker` adapter (speech.cpp protocol 4), eviction and swaps (`Plan::Evict`, `evict_cost`, `min_resident_s`, `evict_on_pressure`, `ttl_s`, `ssw_swaps_total`), the fallback (`fallback`, `allow_fallback`, `ssw_fallback_total`) and the `idle_s` field of `GET /running` were removed. The hub loads both engines (Cohere Full and Cohere Nano Core ML, both `persistent`) at start and never evicts an engine. The sections below that describe these parts are history.
+
 Status: the hub is built. Phases M0 to M3 are done. The hub is in service on the M1 host since 2026-11-25 (phase M3).
 This document is the design from before the build. The README describes what the hub does now.
 
@@ -215,7 +217,7 @@ The hub never holds a full audio file in RAM, except for Wyoming. There, the PCM
 - `ssw_queue_depth{model,class}`
 - `ssw_wait_seconds` and `ssw_run_seconds` (histograms)
 - `ssw_engine_loaded{model}`, `ssw_engine_footprint_bytes{model}`, `ssw_engine_cost_mb{model}`
-- `ssw_swaps_total{from,to}`, `ssw_fallback_total{from,to,key}`
+- `ssw_engine_loads_total{model}`, `ssw_preemptions_total` (`ssw_swaps_total` and `ssw_fallback_total` were removed on 2026-12-15)
 - `ssw_pressure_level`, `ssw_available_mb`, `ssw_swap_used_mb`
 - `ssw_hub_footprint_bytes`
 
@@ -271,10 +273,12 @@ The hub decides from `phys_footprint`, never from RSS. On the M1 Air, `ps` showe
 
 The hub polls `kern.memorystatus_vm_pressure_level` and `vm.swapusage` every 2 s.
 
-- Level 2 (warning): the hub stops idle engines that are not persistent, the largest footprint first.
-- Level 4 (critical): the hub also refuses new loads and gives 503 to class 2.
+- Level 2 (warning): the hub stopped idle engines that are not persistent, the largest footprint first. This was removed on 2026-12-15.
+- Level 4 (critical): the hub refuses new loads.
 
 ### 5.4 Engine swap (the planner is a pure function)
+
+> **Since 2026-12-15** the hub has no eviction, no swap, no `min_resident_s` and no `ttl_s`. The planner returns `Load`, `Wait` or `Never`. A load that does not fit waits. Steps 3 to 6 below are history.
 
 When the head of the queue of model M has no ready engine:
 
@@ -292,7 +296,7 @@ When the head of the queue of model M has no ready engine:
    - Nano Core ML: 0.54-0.7 s plus a warm-up of about 4.4 s, measured on an 8 GB M1 Air. The first start from a new model folder compiles for the ANE: 58-62 s, one time.
    - aligner: **unknown**.
 
-**Voice fallback (opt-in per key):** a class 0 job from a key with `allow_fallback = true` goes to the `fallback` engine of its model when its engine cannot start it at once (`submit` in `src/sched.rs`). "At once" means: the queue of the engine is empty, and the engine is idle or runs a batch job that it can preempt. There is no wait estimate and no `fallback_after_ms` setting. The hub counts each case in `ssw_fallback_total` and puts the real model in the response header `x-speech-swap-model` (seen 2026-12-15). On the M1, Cohere Full has the fallback `cohere-transcribe-2.0-nano-coreml`. No live key has `allow_fallback`, and Wyoming jobs send `allow_fallback: false` (`src/wyoming.rs`). Thus no live client uses the fallback (checked 2026-12-15).
+**Voice fallback:** removed on 2026-12-15 (`fallback`, `allow_fallback`, `ssw_fallback_total`). Both engines are persistent, so a voice job never waits for a load.
 
 ### 5.5 Windows for long plain audio (present state)
 
@@ -302,7 +306,7 @@ When the head of the queue of model M has no ready engine:
 - A preempted job restarts only its current window. The windows that are done stay done.
 - The hub adds the window start to the times. It returns the text, `segments[]`, `words[]`, SRT or VTT. The header `x-speech-swap-windows` gives the number of windows.
 - `run_timeout_s` is the limit for one window, not for the request.
-- Engine recovery: a runner answer with `kind:"device"` (Metal out of memory, or a fatal worker line) gives a 500 `engine_error`. The hub stops the engine. The next request loads it again.
+- Engine recovery: a runner answer with `kind:"device"` (or a Metal out of memory error) gives a 500 `engine_error`. The hub stops the engine. The next request loads it again.
 
 ### 5.6 Word times (present state)
 
@@ -384,7 +388,6 @@ class = 2
 name = "voice-assistant"
 key_env = "SSW_KEY_VOICE"
 class = 0
-allow_fallback = true             # opt-in: Cohere Full -> Nano Core ML when Full cannot start at once
 [[keys]]
 name = "admin"
 key_env = "SSW_KEY_ADMIN"
@@ -410,8 +413,6 @@ engine_budget_mb   = 5200          # hypothesis, calibrate in M0
 headroom_mb        = 400           # hypothesis, calibrate in M0
 poll_s             = 2
 sample_footprint_s = 1
-min_resident_s     = 20
-evict_on_pressure  = 2             # warning
 refuse_loads_on    = 4             # critical
 
 [languages]
@@ -426,11 +427,9 @@ adapter  = "jsonl"
 cmd      = ["/path/to/cohere-runner", "/path/to/models/cohere-transcribe-2.0-Q8_0.gguf"]
 ready_timeout_s   = 60
 cost_mb           = 2600
-evict_cost        = 5
-ttl_s             = 0              # resident by default
+persistent        = true           # loads at hub start, never evicted
 parallel          = 1
 fields            = ["language"]
-fallback          = "cohere-transcribe-2.0-nano-coreml"   # class 0 only, and only a key with allow_fallback
 
 [[engines]]
 id       = "cohere-transcribe-2.0-nano-coreml"

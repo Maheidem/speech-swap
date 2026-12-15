@@ -33,8 +33,5 @@ post 200 "Cohere, srt" -F file=@"$PT_WAV" -F model="$COHERE" -F language=pt -F r
 grep -q -- '-->' "$W/body" || { echo "MISMATCH: no cue time in the srt"; fail=1; }
 post 200 "Cohere, vtt" -F file=@"$PT_WAV" -F model="$COHERE" -F language=pt -F response_format=vtt "$T"
 post 200 "Core ML Nano, vtt" -F file=@"$PT_WAV" -F model="$NANO_COREML" -F response_format=vtt "$T"
-# The aligner routes are gone.
-post 404 "/v1/audio/alignments is gone" -F file=@"$PT_WAV" -F text="Cancela o timer" -F language=pt "$HUB/v1/audio/alignments"
-post 404 "/align is gone" -F file=@"$PT_WAV" "$HUB/align"
 [ $fail = 0 ] && echo "RESULT PASS" || echo "RESULT FAIL"
 exit $fail

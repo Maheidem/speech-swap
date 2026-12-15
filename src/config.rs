@@ -61,9 +61,6 @@ pub struct Key {
     pub key_env: Option<String>,
     /// 0 = voice, 1 = interactive, 2 = batch.
     pub class: u8,
-    /// A class-0 job of this key can go to the fallback engine of its model.
-    #[serde(default)]
-    pub allow_fallback: bool,
     /// The resolved key text. `load` fills it.
     #[serde(skip)]
     pub secret: String,
@@ -109,10 +106,6 @@ pub struct Memory {
     pub engine_budget_mb: u64,
     /// The system must have the cost of the engine plus this value available before a load.
     pub headroom_mb: u64,
-    /// An engine stays resident for this time after a load before it can be evicted.
-    pub min_resident_s: u64,
-    /// At this pressure level the hub stops idle engines (macOS: 2 = warning).
-    pub evict_on_pressure: u32,
     /// At this pressure level the hub does not load engines (macOS: 4 = critical).
     pub refuse_loads_on: u32,
 }
@@ -122,8 +115,6 @@ impl Default for Memory {
         Memory {
             engine_budget_mb: 5200,
             headroom_mb: 400,
-            min_resident_s: 20,
-            evict_on_pressure: 2,
             refuse_loads_on: 4,
         }
     }
@@ -168,9 +159,6 @@ pub struct Wyoming {
 
 #[derive(Deserialize, Debug, Clone, Copy, PartialEq)]
 pub enum Adapter {
-    /// speech.cpp `speech worker`, JSON Lines protocol 4.
-    #[serde(rename = "speech-worker")]
-    SpeechWorker,
     /// One JSON line for each request and each answer (see `runners/`).
     #[serde(rename = "jsonl")]
     Jsonl,
@@ -182,6 +170,8 @@ pub struct Engine {
     pub id: String,
     #[serde(default)]
     pub aliases: Vec<String>,
+    // The config must name the adapter. Only `jsonl` exists, so the code does not read it.
+    #[allow(dead_code)]
     pub adapter: Adapter,
     pub cmd: Vec<String>,
     #[serde(default)]
@@ -191,13 +181,8 @@ pub struct Engine {
     pub ready_timeout_s: u64,
     /// The memory cost in MB that the planner uses.
     pub cost_mb: u64,
-    /// The planner evicts engines with a low value first.
-    #[serde(default = "d_1u32")]
-    pub evict_cost: u32,
-    /// The hub stops the engine after this idle time. 0 = no idle stop.
-    #[serde(default)]
-    pub ttl_s: u64,
-    /// The hub never stops a persistent engine to make room.
+    /// A persistent engine loads at hub start. Other engines load at their first job.
+    /// The hub never evicts an engine.
     #[serde(default)]
     pub persistent: bool,
     /// The request fields that the engine takes: "language", "prompt".
@@ -206,8 +191,6 @@ pub struct Engine {
     /// The language codes that the engine takes. Empty = all codes.
     #[serde(default)]
     pub languages: Vec<String>,
-    /// The model that takes a class-0 job when this engine cannot start it at once.
-    pub fallback: Option<String>,
 }
 
 fn d_100() -> u64 {
@@ -223,9 +206,6 @@ fn d_2() -> usize {
     2
 }
 fn d_1u8() -> u8 {
-    1
-}
-fn d_1u32() -> u32 {
     1
 }
 fn d_wy_languages() -> Vec<String> {
@@ -274,11 +254,6 @@ impl Config {
                     j != i && (o.id.eq_ignore_ascii_case(name) || o.aliases.iter().any(|a| a.eq_ignore_ascii_case(name)))
                 }) {
                     return Err(format!("the model name {name} is in two engines"));
-                }
-            }
-            if let Some(fb) = &e.fallback {
-                if cfg.engine_index(fb).is_none() {
-                    return Err(format!("engine {}: fallback {fb} is not a model", e.id));
                 }
             }
         }
@@ -364,7 +339,7 @@ mod tests {
         assert_eq!(cfg.engines[0].fields, ["language"]);
         assert!(cfg.engines[0].cmd.iter().all(|c| !c.starts_with('~')));
         assert!(cfg.engines[0].cmd[1].ends_with("cohere-transcribe-2.0-Q8_0.gguf"));
-        assert!(cfg.engines[1].persistent);
+        assert!(cfg.engines.iter().all(|e| e.persistent));
     }
 
     #[test]

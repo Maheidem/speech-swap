@@ -205,7 +205,7 @@ async fn transcribe(state: &State, port: &Wyoming, s: &Session) -> String {
         .or_else(|| cfg.engine_index(&port.model))
         .expect("checked at start");
     let engine = &cfg.engines[model];
-    let who = Who { name: format!("wyoming:{}", port.listen), class: 0, allow_fallback: false };
+    let who = Who { name: format!("wyoming:{}", port.listen), class: 0 };
     let record = |code: u16| {
         let _ = state.tx.send(Msg::Record { model: engine.id.clone(), key: who.name.clone(), class: 0, code });
     };

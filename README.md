@@ -2,7 +2,8 @@
 
 speech-swap is a small hub for local speech engines.
 It puts different engines behind one OpenAI-style API.
-It queues requests, loads and stops engines by available memory, and makes each client request look the same to each engine.
+It queues requests, loads engines when the memory allows it, and makes each client request look the same to each engine.
+On the M1 both engines are `persistent`: the hub loads them at start and never evicts them.
 
 The idea comes from [llama-swap](https://github.com/mostlygeek/llama-swap), which does this for LLM servers.
 speech-swap is a separate program. It does not share code with llama-swap.
@@ -24,20 +25,18 @@ Implemented:
   - Each engine gets only the fields that it takes (`fields` in the config). A documented OpenAI field never gives a 400.
   - An unknown model gives 404 with the list of model ids. An upload above the limit gives 413.
   - `response_format`: `json`, `text`, `verbose_json`, `srt`, `vtt`. `stream=true` gives one SSE delta and one done event.
-- Two engine adapters. Each engine is a child process in its own process group.
-  - `speech-worker`: speech.cpp `speech worker` (JSON Lines protocol 4). Tested with Qwen3-ASR-1.7B Q8_0.
+- One engine adapter, `jsonl` (the `speech-worker` adapter was removed on 2026-12-15). Each engine is a child process in its own process group.
   - `jsonl`: one JSON line for each request and each answer (`file`, `offset`, `len`, `language`). The answer has `text` and can have `segments` and `words`. `kind:"device"` in an error answer means the device is broken: the hub stops the engine and starts it again at the next request. Runners: Cohere Transcribe 2.0 Full and Nano on GGUF (`runners/transcribe-cpp`) and Cohere Transcribe 2.0 Nano on Core ML (`runners/cohere-coreml-runner`).
 - Long audio and word times. Plain audio longer than `batch_if_audio_longer_s` goes to the engine in windows. The hub cuts the audio at the quietest 200 ms (20 ms RMS frames, inside 30 to 35 s of the window). At most 2 windows of one request are in the scheduler at one time. The hub adds the window starts and returns the text, `segments[]`, `words[]` (when the engine gives them), SRT or VTT. The header `x-speech-swap-windows` gives the number of windows.
 - A Wyoming STT server (Home Assistant). Each `[[wyoming]]` port serves one model with class 0. It answers `describe` with `info`, accepts `pt` and `pt-BR`, and resamples audio that is not 16 kHz mono 16-bit with ffmpeg.
 - A scheduler. One task owns all state. It has a queue for each model, ordered by (class, arrival). A batch job that waits long moves up one class (the windows of one request do not age). Each engine runs one request at a time. A full queue gives 503 with `Retry-After`. A job leaves the queue when its client disconnects. A job that runs longer than `run_timeout_s` of its class is cancelled (504); an engine that does not stop in 5 s is stopped.
 - Preemption: a voice or interactive job cancels a running batch job on the same engine. The batch job goes back to the front of its class and starts again from the beginning.
-- A memory planner (a pure function with unit tests) and a live gate. The gate reads `host_statistics64` (available = max(free + inactive + purgeable, free + speculative + purgeable + file-backed)), `kern.memorystatus_vm_pressure_level` and the `phys_footprint` of each child (`proc_pid_rusage`). Idle engines stop after `ttl_s`. A `persistent` engine loads at hub start. When a load must wait, the hub logs the reason one time.
+- A memory planner (a pure function with unit tests) and a live gate. The gate reads `host_statistics64` (available = max(free + inactive + purgeable, free + speculative + purgeable + file-backed)), `kern.memorystatus_vm_pressure_level` and the `phys_footprint` of each child (`proc_pid_rusage`). A `persistent` engine loads at hub start. Another engine loads at its first job. The hub never evicts an engine (eviction, swaps, `ttl_s` and the fallback were removed on 2026-12-15). A load that does not fit the budget or the available memory waits. When a load must wait, the hub logs the reason one time.
 - A guard process. The hub starts itself once with `--guard` and holds a pipe to it. The hub lists the process group of each engine in the pipe. If the hub dies, also from `kill -9`, the kernel closes the pipe and the guard stops all engines (SIGTERM, then SIGKILL after 3 s).
 
 Not built yet:
 
 - Admin routes, a log route and `GET /v1/models/{id}`.
-- The fallback to another model (`fallback`, `allow_fallback`) passed a test on a local hub (2026-12-15). On the M1 no key has `allow_fallback`, so no live client uses it.
 
 ## Requirements
 
@@ -109,14 +108,13 @@ Each key has a class. A lower number goes first.
 
 - A client can lower its class with `X-Priority: batch` or `X-Priority: interactive`. It cannot raise it.
 - Audio longer than `batch_if_audio_longer_s` is batch. 
-- A class 0 or 1 job cancels a running batch job on the same engine, if `preempt = true`. The batch job starts again from the beginning. A `jsonl` runner has no cancel, so a running window ends first (the cancel has effect only on `speech-worker`). The waiting windows of the batch job go behind the short job.
+- A class 0 or 1 job cancels a running batch job on the same engine, if `preempt = true`. The batch job starts again from the beginning. A `jsonl` runner has no cancel, so a running window ends first. The waiting windows of the batch job go behind the short job.
 
 ## Known limits
 
 - Each engine runs one request at a time. Other requests for it wait in the queue.
 - Priority is strict. While interactive requests keep arriving, batch requests wait until they age (`aging_after_s`, 120 s in the example). Measured: two batch requests did not start in 55 s during a continuous interactive stream.
 - The guard process protects against a hub that dies. It has no protection if the guard itself dies.
-- The fallback to another model is not used by a live client. It passed a test on a local hub only.
 - Cohere Transcribe 2.0 Full follows the language hint (or the language it detects) and drops sentences in the other language. Example (2026-12-14, mixed PT+EN clip): Full with `language=pt` 18.8 % WER (42 deleted words), Nano 7.9 %. On one-language audio Full is as good as Nano or better. All clients stay on Full by decision of the owner.
 - The hub has no TLS, no rate limit for each key and no disk limit for `tmp_dir`. The Wyoming ports have no authentication.
 - The hub does not install its launchd job. Copy and change the template in `contrib/launchd/`.
@@ -128,12 +126,12 @@ See [examples/m1.toml](examples/m1.toml). The file is TOML. An unknown key is an
 | Section | What it sets |
 |---|---|
 | `[server]` | `listen`, `max_upload_mb`, `tmp_dir`, `ffmpeg` (path), `ffmpeg_timeout_s`, `default_model`, `open` |
-| `[[keys]]` | `name`, `key_env` or `key`, `class` (0, 1, 2), `allow_fallback` |
+| `[[keys]]` | `name`, `key_env` or `key`, `class` (0, 1, 2) |
 | `[scheduler]` | `class_timeout_s`, `class_max_queue`, `run_timeout_s` (the longest run of one job for each class, 0 = none), `batch_if_audio_longer_s`, `aging_after_s`, `preempt` |
-| `[memory]` | `engine_budget_mb`, `headroom_mb`, `min_resident_s`, `evict_on_pressure`, `refuse_loads_on` |
+| `[memory]` | `engine_budget_mb`, `headroom_mb`, `refuse_loads_on` |
 | `[languages]` | `extra`: more language names |
 | `[chunking]` | `window_min_s`, `window_max_s`, `cut_window_ms`, `frame_ms` (the window cutter for long audio) |
-| `[[engines]]` | `id`, `aliases`, `adapter`, `cmd`, `env`, `cwd`, `cost_mb`, `evict_cost`, `ttl_s`, `persistent`, `fields`, `languages`, `fallback` |
+| `[[engines]]` | `id`, `aliases`, `adapter` (`jsonl`), `cmd`, `env`, `cwd`, `cost_mb`, `persistent`, `fields`, `languages` |
 | `[[wyoming]]` | `listen`, `model`, `languages`: one Wyoming port for each model |
 
 Rules:
@@ -141,12 +139,12 @@ Rules:
 - A client can lower its class with the header `X-Priority: batch`. It cannot raise it. Audio longer than `batch_if_audio_longer_s` is always batch.
 - A batch job that waits longer than `aging_after_s` moves up to class 1.
 - The planner uses `max(cost_mb, highest footprint seen)` for each engine. The sum of the costs of the resident engines stays at or below `engine_budget_mb`.
-- The hub never stops a `persistent` engine to make room.
-- At memory pressure level 2 (warning), the hub stops idle engines that are not persistent. At level 4 (critical), it does not load engines.
+- The hub never stops an engine to make room. A load that does not fit waits in the queue until its class timeout.
+- At memory pressure level `refuse_loads_on` (4, critical), the hub does not load engines.
 
 ## Measured on the M1 (2026-12-15, Core ML Nano replaces Parakeet)
 
-Cohere Transcribe 2.0 Nano on Core ML (`cohere-transcribe-2.0-nano-coreml`) replaces Parakeet TDT 0.6B v3 on the M1. It is the engine of Wyoming :10311 and the fallback of Cohere Full.
+Cohere Transcribe 2.0 Nano on Core ML (`cohere-transcribe-2.0-nano-coreml`) replaces Parakeet TDT 0.6B v3 on the M1. It is the engine of Wyoming :10311.
 Bench: stt-lab on the M1, 138 Portuguese HA clips and 12 noise clips (`neg`), 1 cold run, 1 warm-up run and 3 timed runs.
 
 | Engine | WER [S,D,I] | Names | Neg | Engine ms median/p90 | Wall s median/p90 | Warm load | Peak |

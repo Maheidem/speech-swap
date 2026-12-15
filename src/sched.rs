@@ -27,7 +27,6 @@ pub struct Job {
     /// 0 = voice, 1 = interactive, 2 = batch.
     pub class: u8,
     pub key: String,
-    pub allow_fallback: bool,
     /// `false` for the jobs of a pipeline: they do not rise to class 1.
     /// A long file has many windows, and all of them would rise at once.
     pub aging: bool,
@@ -37,7 +36,7 @@ pub struct Job {
 
 pub struct Done {
     pub output: Output,
-    /// The id of the model that did the work. A fallback changes it.
+    /// The id of the model that did the work.
     pub model: String,
     pub wait_ms: u64,
     pub run_ms: u64,
@@ -95,8 +94,6 @@ struct Slot {
     pid: Option<u32>,
     queue: Vec<Queued>,
     running: Option<Running>,
-    loaded_at: Instant,
-    last_used: Instant,
     footprint: u64,
     peak_mb: u64,
     loads: u64,
@@ -127,8 +124,6 @@ impl Histogram {
 #[derive(Default)]
 struct Counters {
     requests: BTreeMap<(String, String, u8, u16), u64>,
-    swaps: BTreeMap<(String, String), u64>,
-    fallbacks: BTreeMap<(String, String), u64>,
     preemptions: u64,
     wait: [Histogram; 3],
     run: [Histogram; 3],
@@ -152,13 +147,11 @@ pub struct Scheduler {
     available_mb: Option<u64>,
     pressure: u32,
     swap_used_mb: u64,
-    started: Instant,
 }
 
 /// Starts the scheduler task and returns its message channel.
 pub fn start(cfg: Arc<Config>) -> UnboundedSender<Msg> {
     let (tx, rx) = unbounded_channel();
-    let now = Instant::now();
     let slots = cfg
         .engines
         .iter()
@@ -169,8 +162,6 @@ pub fn start(cfg: Arc<Config>) -> UnboundedSender<Msg> {
             pid: None,
             queue: Vec::new(),
             running: None,
-            loaded_at: now,
-            last_used: now,
             footprint: 0,
             peak_mb: 0,
             loads: 0,
@@ -186,12 +177,11 @@ pub fn start(cfg: Arc<Config>) -> UnboundedSender<Msg> {
         available_mb: None,
         pressure: 1,
         swap_used_mb: 0,
-        started: now,
     };
     s.sample_memory();
     // A persistent engine loads at start, so the first voice request does not pay its load and warm-up.
     for idx in 0..s.slots.len() {
-        if s.cfg.engines[idx].persistent && planner::plan(idx, &s.views(now, false), &s.mem()) == Plan::Load {
+        if s.cfg.engines[idx].persistent && planner::plan(idx, &s.views(), &s.mem()) == Plan::Load {
             s.load_engine(idx);
         }
     }
@@ -262,24 +252,8 @@ impl Scheduler {
 
     // ---------------------------------------------------------------- jobs
 
-    fn submit(&mut self, mut job: Job) {
+    fn submit(&mut self, job: Job) {
         let now = Instant::now();
-        // Fallback: a voice job does not wait for an engine that cannot start it at once.
-        if let (true, 0, Some(fallback)) = (job.allow_fallback, job.class, &self.cfg.engines[job.engine].fallback) {
-            let slot = &self.slots[job.engine];
-            let free_now = slot.queue.is_empty()
-                && match (&slot.res, &slot.running) {
-                    (Res::Idle, _) => true,
-                    (Res::Busy, Some(running)) => self.can_preempt(running, now),
-                    _ => false,
-                };
-            if !free_now {
-                let to = self.cfg.engine_index(fallback).expect("checked at start");
-                *self.counters.fallbacks.entry((self.id(job.engine).to_string(), self.id(to).to_string())).or_default() += 1;
-                log!("job {} falls back from {} to {}", job.id, self.id(job.engine), self.id(to));
-                job.engine = to;
-            }
-        }
         let class = job.class as usize;
         let slot = &mut self.slots[job.engine];
         let waiting = slot.queue.iter().filter(|q| q.job.class == job.class).count();
@@ -330,8 +304,6 @@ impl Scheduler {
                 if slot.res == Res::Loading {
                     slot.res = Res::Idle;
                 }
-                slot.loaded_at = now;
-                slot.last_used = now;
                 log!("engine {} is ready after {load_ms} ms (pid {})", self.id(idx), self.slots[idx].pid.unwrap_or(0));
             }
             Event::Done { job, result } => {
@@ -340,7 +312,6 @@ impl Scheduler {
                 if slot.res == Res::Busy {
                     slot.res = Res::Idle;
                 }
-                slot.last_used = now;
                 self.job_done(idx, running, result, now);
             }
             Event::Exited { reason } => {
@@ -450,7 +421,6 @@ impl Scheduler {
         slot.pid = child.id();
         slot.cmd = Some(cmd_tx);
         slot.loads += 1;
-        slot.loaded_at = Instant::now();
         let (tx, gen) = (self.tx.clone(), slot.gen);
         log!("engine {}: start (pid {})", cfg.id, slot.pid.unwrap_or(0));
         tokio::spawn(engine::supervise(cfg, child, cmd_rx, move |event| {
@@ -458,27 +428,8 @@ impl Scheduler {
         }));
     }
 
-    /// `urgent`: a voice or interactive job waits for the engine. The minimum
-    /// resident time does not hold back an idle engine then. A flow of urgent
-    /// jobs cannot cause a swap loop, because the engine must also have an
-    /// empty queue.
-    fn views(&self, now: Instant, urgent: bool) -> Vec<EngineView> {
-        let min_resident = if urgent { Duration::ZERO } else { Duration::from_secs(self.cfg.memory.min_resident_s) };
-        (0..self.slots.len())
-            .map(|i| {
-                let (slot, cfg) = (&self.slots[i], &self.cfg.engines[i]);
-                EngineView {
-                    cost_mb: self.cost_mb(i),
-                    res: slot.res,
-                    evictable: slot.res == Res::Idle
-                        && !cfg.persistent
-                        && slot.queue.is_empty()
-                        && now - slot.loaded_at >= min_resident,
-                    evict_cost: cfg.evict_cost,
-                    last_used: (slot.last_used - self.started).as_millis() as u64,
-                }
-            })
-            .collect()
+    fn views(&self) -> Vec<EngineView> {
+        (0..self.slots.len()).map(|i| EngineView { cost_mb: self.cost_mb(i), res: self.slots[i].res }).collect()
     }
 
     fn mem(&self) -> Mem {
@@ -532,15 +483,8 @@ impl Scheduler {
                     }
                 }
                 Res::Loading | Res::Stopping => {}
-                Res::Unloaded => match planner::plan(idx, &self.views(now, head_class <= 1), &self.mem()) {
+                Res::Unloaded => match planner::plan(idx, &self.views(), &self.mem()) {
                     Plan::Load => self.load_engine(idx),
-                    Plan::Evict(victims) => {
-                        for victim in victims {
-                            log!("engine {} stops to make room for {}", self.id(victim), self.id(idx));
-                            *self.counters.swaps.entry((self.id(victim).to_string(), self.id(idx).to_string())).or_default() += 1;
-                            self.stop_engine(victim);
-                        }
-                    }
                     Plan::Wait(why) => {
                         if self.slots[idx].wait_note != Some(why) {
                             let avail = self.available_mb.map_or("unknown".to_string(), |m| m.to_string());
@@ -566,7 +510,7 @@ impl Scheduler {
         }
     }
 
-    /// Runs one time each second: memory data, queue timeouts and idle stops.
+    /// Runs one time each second: memory data, queue timeouts and run-time limits.
     fn tick(&mut self) {
         let now = Instant::now();
         self.sample_memory();
@@ -609,25 +553,6 @@ impl Scheduler {
                     self.stop_engine(idx);
                 }
                 _ => {}
-            }
-        }
-        // Idle stop (TTL).
-        let idle = |slot: &Slot| slot.res == Res::Idle && slot.queue.is_empty();
-        for idx in 0..self.slots.len() {
-            let (slot, cfg) = (&self.slots[idx], &self.cfg.engines[idx]);
-            if idle(slot) && !cfg.persistent && cfg.ttl_s > 0 && (now - slot.last_used).as_secs() >= cfg.ttl_s {
-                log!("engine {} was idle for {} s; it stops", cfg.id, cfg.ttl_s);
-                self.stop_engine(idx);
-            }
-        }
-        // Memory pressure: stop the idle engine with the largest footprint.
-        if self.pressure >= self.cfg.memory.evict_on_pressure {
-            let victim = (0..self.slots.len())
-                .filter(|i| idle(&self.slots[*i]) && !self.cfg.engines[*i].persistent)
-                .max_by_key(|i| self.slots[*i].footprint);
-            if let Some(idx) = victim {
-                log!("memory pressure level {}: engine {} stops", self.pressure, self.id(idx));
-                self.stop_engine(idx);
             }
         }
     }
@@ -683,7 +608,6 @@ impl Scheduler {
                     "footprint_mb": slot.footprint / (1024 * 1024),
                     "peak_footprint_mb": slot.peak_mb,
                     "loads": slot.loads,
-                    "idle_s": (slot.res == Res::Idle).then(|| (now - slot.last_used).as_secs()),
                     "queue": {"voice": queue[0], "interactive": queue[1], "batch": queue[2]},
                     "job": slot.running.as_ref().map(|r| json!({
                         "id": r.q.job.id,
@@ -784,14 +708,6 @@ impl Scheduler {
         for (i, slot) in self.slots.iter().enumerate() {
             let _ = writeln!(out, r#"ssw_engine_loads_total{{model="{}"}} {}"#, self.id(i), slot.loads);
         }
-        family(&mut out, "ssw_swaps_total", "counter", "Engines stopped to make room for another engine.");
-        for ((from, to), n) in &self.counters.swaps {
-            let _ = writeln!(out, r#"ssw_swaps_total{{from="{from}",to="{to}"}} {n}"#);
-        }
-        family(&mut out, "ssw_fallback_total", "counter", "Voice jobs that went to the fallback model.");
-        for ((from, to), n) in &self.counters.fallbacks {
-            let _ = writeln!(out, r#"ssw_fallback_total{{from="{from}",to="{to}"}} {n}"#);
-        }
         family(&mut out, "ssw_preemptions_total", "counter", "Batch jobs stopped for a job of a better class.");
         let _ = writeln!(out, "ssw_preemptions_total {}", self.counters.preemptions);
         family(&mut out, "ssw_pressure_level", "gauge", "macOS memory pressure level: 1, 2 or 4.");
@@ -861,7 +777,7 @@ mod tests {
     async fn run_one(tx: &UnboundedSender<Msg>, id: u64) -> Result<Done, Reject> {
         let (reply, rx) = oneshot::channel();
         let run = Run { job: id, wav: "/tmp/x.wav".into(), data_offset: 44, data_len: 64, language: None, prompt: None };
-        tx.send(Msg::Submit(Job { id, engine: 0, class: 1, key: "k".into(), allow_fallback: false, aging: false, run, reply })).unwrap();
+        tx.send(Msg::Submit(Job { id, engine: 0, class: 1, key: "k".into(), aging: false, run, reply })).unwrap();
         rx.await.unwrap()
     }
 

@@ -1,18 +1,15 @@
 //! Engines are child processes. One task supervises one child: it starts
 //! the child, sends one request at a time, reads the answers and stops it.
 //!
-//! Two adapters exist. Both use stdin and stdout:
-//!
-//! - `speech-worker`: speech.cpp `speech worker`, JSON Lines protocol 4.
-//! - `jsonl`: one line `{"file","offset","len","language"?,"prompt"?}` for
-//!   each request. `offset` and `len` are the byte range of the audio inside
-//!   the WAV file (the data chunk, or a window of it). The runner reads only
-//!   that range. One answer line is `{"file","text","segments"?,"words"?}` or
-//!   `{"file","error","kind"?}`. Times are in seconds from the start of the
-//!   range. `kind:"device"` means the device is broken: the hub restarts the
-//!   engine. The first line of the child is `{"ready":true}`.
+//! One adapter exists, `jsonl`. It uses stdin and stdout: one line
+//! `{"file","offset","len","language"?,"prompt"?}` for each request. `offset`
+//! and `len` are the byte range of the audio inside the WAV file (the data
+//! chunk, or a window of it). The runner reads only that range. One answer
+//! line is `{"file","text","segments"?,"words"?}` or `{"file","error","kind"?}`.
+//! Times are in seconds from the start of the range. `kind:"device"` means the
+//! device is broken: the hub restarts the engine. The first line of the child
+//! is `{"ready":true}`.
 
-use std::io::{Read, Seek, SeekFrom};
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
@@ -22,16 +19,10 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::mpsc::UnboundedReceiver;
 
-use crate::config::{Adapter, Engine};
+use crate::config::Engine;
 use crate::guard;
 use crate::pipeline::Word;
 
-/// The protocol version of `speech worker` that this adapter speaks.
-const WORKER_PROTOCOL: u64 = 4;
-/// One `chunk` line holds 1 s of 16 kHz mono 16-bit audio.
-const CHUNK_BYTES: usize = 32000;
-/// The time between two health requests to a worker.
-const PING_EVERY: Duration = Duration::from_secs(15);
 /// The time that a child gets to exit after its stdin closes.
 const EXIT_GRACE: Duration = Duration::from_secs(5);
 
@@ -73,10 +64,11 @@ pub struct Output {
 
 #[derive(Debug, PartialEq)]
 pub enum Fail {
+    // Kept for a jsonl cancel later.
+    #[allow(dead_code)]
     Cancelled,
     Error(String),
-    /// The engine is broken (a `fatal` line, a device error or a Metal out of
-    /// memory error). The request fails and the scheduler stops the engine.
+    /// The engine is broken (a device error or a Metal out of memory error). The request fails and the scheduler stops the engine.
     Broken(String),
 }
 
@@ -115,24 +107,11 @@ pub fn kill_group(pid: u32, signal: i32) {
     }
 }
 
-fn base64(input: &[u8], out: &mut String) {
-    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    for chunk in input.chunks(3) {
-        let n = (chunk[0] as u32) << 16 | (*chunk.get(1).unwrap_or(&0) as u32) << 8 | *chunk.get(2).unwrap_or(&0) as u32;
-        out.push(T[(n >> 18) as usize & 63] as char);
-        out.push(T[(n >> 12) as usize & 63] as char);
-        out.push(if chunk.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
-        out.push(if chunk.len() > 2 { T[n as usize & 63] as char } else { '=' });
-    }
-}
-
 /// What the answer line of an engine means for the request that runs.
 #[derive(Debug, PartialEq)]
 enum Parsed {
     /// The line ends the request.
     Terminal(Result<Output, Fail>),
-    /// The line answers a health request.
-    Pong,
     /// The line is for another request or it is a progress message.
     Other,
 }
@@ -180,38 +159,6 @@ fn text_of(value: &Value) -> String {
     value.get("text").and_then(Value::as_str).unwrap_or("").trim().to_string()
 }
 
-/// Reads one line of `speech worker`. `rid` is the id of the request that runs.
-fn parse_worker(line: &str, rid: Option<&str>, ping: Option<&str>) -> Result<Parsed, String> {
-    let v: Value = serde_json::from_str(line).map_err(|_| "the worker wrote a line that is not JSON".to_string())?;
-    let id = v.get("id").and_then(Value::as_str);
-    let kind = v.get("type").and_then(Value::as_str).unwrap_or("");
-    if kind == "fatal" {
-        let why = format!("worker fatal: {}", v["error"]["message"].as_str().unwrap_or("?"));
-        // A fatal line during a request fails the request. The scheduler stops the engine.
-        return if rid.is_some() { Ok(Parsed::Terminal(Err(Fail::Broken(why)))) } else { Err(why) };
-    }
-    if id.is_some() && id == ping && kind != "progress" {
-        return Ok(Parsed::Pong);
-    }
-    if id.is_none() || id != rid {
-        return Ok(Parsed::Other);
-    }
-    Ok(match kind {
-        "end" => Parsed::Terminal(Ok(Output {
-            text: text_of(&v),
-            segments: segments(&v),
-            language: v["languages"].get(0).and_then(Value::as_str).map(str::to_string),
-            words: Vec::new(),
-        })),
-        "cancelled" => Parsed::Terminal(Err(Fail::Cancelled)),
-        "error" => Parsed::Terminal(Err(failure(
-            format!("engine error {}: {}", v["error"]["code"].as_str().unwrap_or("?"), v["error"]["message"].as_str().unwrap_or("?")),
-            None,
-        ))),
-        _ => Parsed::Other,
-    })
-}
-
 /// Reads one answer line of a `jsonl` runner. `file` names the request that runs.
 fn parse_jsonl(line: &str, file: Option<&str>) -> Result<Parsed, String> {
     let v: Value = serde_json::from_str(line).map_err(|_| "the runner wrote a line that is not JSON".to_string())?;
@@ -234,7 +181,7 @@ fn jsonl_request(file: &str, offset: u64, len: u64, language: Option<String>, pr
 /// The request that the child works on now.
 struct Current {
     job: u64,
-    /// The worker request id, or the file path for a `jsonl` runner.
+    /// The file path of the request.
     tag: String,
     cancelled: bool,
 }
@@ -243,8 +190,6 @@ struct Task {
     cfg: Engine,
     stdin: ChildStdin,
     current: Option<Current>,
-    next_id: u64,
-    ping: Option<String>,
 }
 
 impl Task {
@@ -260,71 +205,24 @@ impl Task {
 
     /// Sends one request to the child. Only the fields in `fields` go to the engine.
     async fn start(&mut self, run: Run) -> std::io::Result<()> {
-        self.next_id += 1;
         let language = run.language.filter(|_| self.takes("language"));
         let prompt = run.prompt.filter(|p| !p.is_empty() && self.takes("prompt"));
-        let tag = match self.cfg.adapter {
-            Adapter::SpeechWorker => {
-                let rid = format!("r{}", self.next_id);
-                // The file stays readable through this handle if the hub deletes it.
-                let mut file = std::fs::File::open(&run.wav)?;
-                file.seek(SeekFrom::Start(run.data_offset))?;
-                let mut left = run.data_len as usize;
-                let mut pcm = vec![0u8; CHUNK_BYTES];
-                let mut line = String::with_capacity(CHUNK_BYTES * 4 / 3 + 128);
-                let mut seq = 0u64;
-                while left > 0 {
-                    let n = left.min(CHUNK_BYTES);
-                    file.read_exact(&mut pcm[..n])?;
-                    left -= n;
-                    line.clear();
-                    line.push_str(&format!(r#"{{"type":"chunk","id":"{rid}","seq":{seq},"pcm":""#));
-                    base64(&pcm[..n], &mut line);
-                    line.push_str("\"}\n");
-                    self.stdin.write_all(line.as_bytes()).await?;
-                    seq += 1;
-                }
-                let mut msg = json!({"type": "transcribe", "id": rid, "sample_rate": 16000});
-                if let Some(language) = language {
-                    msg["language"] = json!(language);
-                }
-                if let Some(prompt) = prompt {
-                    msg["prompt"] = json!(prompt);
-                }
-                self.send(&msg).await?;
-                rid
-            }
-            Adapter::Jsonl => {
-                let file = run.wav.to_string_lossy().to_string();
-                self.send(&jsonl_request(&file, run.data_offset, run.data_len, language, prompt)).await?;
-                file
-            }
-        };
+        let tag = run.wav.to_string_lossy().to_string();
+        self.send(&jsonl_request(&tag, run.data_offset, run.data_len, language, prompt)).await?;
         self.current = Some(Current { job: run.job, tag, cancelled: false });
         Ok(())
     }
 
-    /// Asks the child to stop the request that runs. A `jsonl` runner has no
+    /// Marks the request that runs as cancelled. A `jsonl` runner has no
     /// cancel: the task waits for its answer and then drops it.
-    async fn cancel(&mut self) -> std::io::Result<()> {
-        let Some(current) = self.current.as_mut() else { return Ok(()) };
-        if current.cancelled {
-            return Ok(());
+    fn cancel(&mut self) {
+        if let Some(current) = self.current.as_mut() {
+            current.cancelled = true;
         }
-        current.cancelled = true;
-        if self.cfg.adapter == Adapter::SpeechWorker {
-            let msg = json!({"type": "cancel", "id": current.tag});
-            self.send(&msg).await?;
-        }
-        Ok(())
     }
 
     fn parse(&self, line: &str) -> Result<Parsed, String> {
-        let tag = self.current.as_ref().map(|c| c.tag.as_str());
-        match self.cfg.adapter {
-            Adapter::SpeechWorker => parse_worker(line, tag, self.ping.as_deref()),
-            Adapter::Jsonl => parse_jsonl(line, tag),
-        }
+        parse_jsonl(line, self.current.as_ref().map(|c| c.tag.as_str()))
     }
 }
 
@@ -337,20 +235,8 @@ async fn wait_ready(cfg: &Engine, lines: &mut Lines<BufReader<ChildStdout>>) -> 
         Ok(_) => return Err("the child closed stdout before it was ready".into()),
     };
     let v: Value = serde_json::from_str(&line).map_err(|_| "the first line is not JSON".to_string())?;
-    match cfg.adapter {
-        Adapter::SpeechWorker => {
-            if v["type"] == "fatal" {
-                return Err(format!("worker fatal: {}", v["error"]["message"].as_str().unwrap_or("?")));
-            }
-            if v["type"] != "ready" || v["protocol"].as_u64() != Some(WORKER_PROTOCOL) {
-                return Err(format!("the worker protocol is {}; this hub speaks protocol {WORKER_PROTOCOL}", v["protocol"]));
-            }
-        }
-        Adapter::Jsonl => {
-            if v["ready"] != true {
-                return Err(format!("runner load error: {}", v["error"].as_str().unwrap_or("?")));
-            }
-        }
+    if v["ready"] != true {
+        return Err(format!("runner load error: {}", v["error"].as_str().unwrap_or("?")));
     }
     Ok(())
 }
@@ -364,7 +250,7 @@ pub async fn supervise(cfg: Engine, mut child: Child, mut rx: UnboundedReceiver<
         return;
     };
     let mut lines = BufReader::new(stdout).lines();
-    let mut task = Task { cfg, stdin, current: None, next_id: 0, ping: None };
+    let mut task = Task { cfg, stdin, current: None };
 
     let mut reason = match wait_ready(&task.cfg, &mut lines).await {
         Ok(()) => {
@@ -374,15 +260,16 @@ pub async fn supervise(cfg: Engine, mut child: Child, mut rx: UnboundedReceiver<
         Err(why) => why,
     };
 
-    let mut ping_timer = tokio::time::interval(PING_EVERY);
-    ping_timer.reset();
     while reason.is_empty() {
         tokio::select! {
             cmd = rx.recv() => {
                 let sent = match cmd {
                     None | Some(Cmd::Stop) => break,
                     Some(Cmd::Run(run)) => task.start(run).await,
-                    Some(Cmd::Cancel) => task.cancel().await,
+                    Some(Cmd::Cancel) => {
+                        task.cancel();
+                        Ok(())
+                    }
                 };
                 if let Err(e) = sent {
                     reason = format!("write to the child failed: {e}");
@@ -399,31 +286,14 @@ pub async fn supervise(cfg: Engine, mut child: Child, mut rx: UnboundedReceiver<
                             emit(Event::Done { job: current.job, result });
                         }
                     }
-                    Ok(Parsed::Pong) => task.ping = None,
                     Ok(Parsed::Other) => {}
                     Err(why) => reason = why,
-                }
-            }
-            // Health check: the worker answers `info` at once, also while a
-            // request runs. No answer before the next tick means a dead worker.
-            _ = ping_timer.tick(), if task.cfg.adapter == Adapter::SpeechWorker => {
-                if task.ping.is_some() {
-                    reason = "the worker did not answer the health request".into();
-                } else {
-                    task.next_id += 1;
-                    let id = format!("h{}", task.next_id);
-                    if let Err(e) = task.send(&json!({"type": "info", "id": id})).await {
-                        reason = format!("write to the child failed: {e}");
-                    }
-                    task.ping = Some(id);
                 }
             }
         }
     }
 
-    // Stop: a running worker request does not stop when stdin closes, so
-    // send `cancel` first. Then close stdin and wait for the exit.
-    let _ = task.cancel().await;
+    // Stop: close stdin and wait for the exit.
     let Task { stdin, current, .. } = task;
     drop(stdin);
     let status = match tokio::time::timeout(EXIT_GRACE, child.wait()).await {
@@ -472,52 +342,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn base64_matches_known_values() {
-        for (input, expect) in [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foobar", "Zm9vYmFy")] {
-            let mut out = String::new();
-            base64(input.as_bytes(), &mut out);
-            assert_eq!(out, expect);
-        }
-    }
-
-    #[test]
-    fn the_worker_end_line_gives_the_text() {
-        let line = r#"{"type":"end","id":"r1","text":" Liga a luz. ","stop":"complete","languages":["pt"]}"#;
-        let expect = Output { text: "Liga a luz.".into(), segments: vec![], language: Some("pt".into()), words: vec![] };
-        assert_eq!(parse_worker(line, Some("r1"), None), Ok(Parsed::Terminal(Ok(expect))));
-    }
-
-    #[test]
-    fn worker_lines_for_other_ids_and_progress_are_skipped() {
-        let end = r#"{"type":"end","id":"r1","text":"old"}"#;
-        assert_eq!(parse_worker(end, Some("r2"), None), Ok(Parsed::Other));
-        assert_eq!(parse_worker(end, None, None), Ok(Parsed::Other));
-        let progress = r#"{"type":"progress","id":"r2","done":0.4}"#;
-        assert_eq!(parse_worker(progress, Some("r2"), None), Ok(Parsed::Other));
-    }
-
-    #[test]
-    fn the_worker_cancel_and_error_lines_end_the_request() {
-        let cancelled = r#"{"type":"cancelled","id":"r3"}"#;
-        assert_eq!(parse_worker(cancelled, Some("r3"), None), Ok(Parsed::Terminal(Err(Fail::Cancelled))));
-        let error = r#"{"type":"error","id":"r3","error":{"code":"out_of_range","option":"language","message":"bad"}}"#;
-        let expect = Fail::Error("engine error out_of_range: bad".into());
-        assert_eq!(parse_worker(error, Some("r3"), None), Ok(Parsed::Terminal(Err(expect))));
-    }
-
-    #[test]
-    fn the_worker_info_answer_is_a_pong() {
-        let line = r#"{"type":"end","id":"h7","model":{}}"#;
-        assert_eq!(parse_worker(line, None, Some("h7")), Ok(Parsed::Pong));
-    }
-
-    #[test]
-    fn a_worker_line_that_is_not_json_is_a_defect() {
-        assert!(parse_worker("hello", Some("r1"), None).is_err());
-        assert!(parse_worker(r#"{"type":"fatal","error":{"message":"no model"}}"#, None, None).is_err());
-    }
-
-    #[test]
     fn the_jsonl_answer_gives_text_and_segments() {
         let line = r#"{"file":"/t/a.wav","text":"Hello.","segments":[{"start":0.0,"end":2.5,"text":"Hello."}],"engine_ms":80}"#;
         let seg = Segment { start: 0.0, end: 2.5, text: "Hello.".into() };
@@ -554,18 +378,13 @@ mod tests {
     }
 
     #[test]
-    fn a_device_error_or_a_metal_oom_or_a_fatal_line_is_broken() {
+    fn a_device_error_or_a_metal_oom_is_broken() {
         let device = r#"{"file":"/t/a.wav","error":"gpu lost","kind":"device"}"#;
         assert_eq!(parse_jsonl(device, Some("/t/a.wav")), Ok(Parsed::Terminal(Err(Fail::Broken("engine error: gpu lost".into())))));
         let other = r#"{"file":"/t/a.wav","error":"gpu lost","kind":"input"}"#;
         assert_eq!(parse_jsonl(other, Some("/t/a.wav")), Ok(Parsed::Terminal(Err(Fail::Error("engine error: gpu lost".into())))));
         let oom = r#"{"file":"/t/a.wav","error":"Metal: kIOGPUCommandBufferCallbackErrorOutOfMemory"}"#;
         assert!(matches!(parse_jsonl(oom, Some("/t/a.wav")), Ok(Parsed::Terminal(Err(Fail::Broken(_))))));
-        let worker_oom = r#"{"type":"error","id":"r1","error":{"code":"internal","message":"Metal out of memory"}}"#;
-        assert!(matches!(parse_worker(worker_oom, Some("r1"), None), Ok(Parsed::Terminal(Err(Fail::Broken(_))))));
-        let fatal = r#"{"type":"fatal","error":{"message":"boom"}}"#;
-        assert_eq!(parse_worker(fatal, Some("r1"), None), Ok(Parsed::Terminal(Err(Fail::Broken("worker fatal: boom".into())))));
-        assert_eq!(parse_worker(fatal, None, None), Err("worker fatal: boom".into()));
     }
 
     #[test]

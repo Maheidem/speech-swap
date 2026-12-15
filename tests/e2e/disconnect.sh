@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Client disconnect with the real worker.
+# Client disconnect with the real engine.
 # A long job runs on the engine. The client closes the connection after 5 s.
 # The hub must send `cancel`, the engine must become idle within a few seconds,
 # and the next short request must work.

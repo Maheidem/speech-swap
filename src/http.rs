@@ -83,7 +83,6 @@ fn bad(code: &str, message: impl Into<String>) -> Resp {
 pub struct Who {
     pub name: String,
     pub class: u8,
-    pub allow_fallback: bool,
 }
 
 fn same(a: &str, b: &str) -> bool {
@@ -98,11 +97,11 @@ fn authenticate(cfg: &Config, headers: &HeaderMap) -> Result<Who, Resp> {
         .map(str::trim);
     if let Some(token) = token {
         if let Some(k) = cfg.keys.iter().find(|k| same(&k.secret, token)) {
-            return Ok(Who { name: k.name.clone(), class: k.class, allow_fallback: k.allow_fallback });
+            return Ok(Who { name: k.name.clone(), class: k.class });
         }
     }
     if cfg.server.open {
-        return Ok(Who { name: "open".into(), class: cfg.server.open_class, allow_fallback: false });
+        return Ok(Who { name: "open".into(), class: cfg.server.open_class });
     }
     Err(error(401, "invalid_request_error", "invalid_api_key", "Missing or wrong API key. Send `Authorization: Bearer <key>`."))
 }
@@ -307,7 +306,7 @@ pub fn submit(
     run: Run,
 ) -> Result<oneshot::Receiver<Result<Done, Reject>>, Resp> {
     let (reply, rx) = oneshot::channel();
-    let job = Job { id: run.job, engine, class, key: who.name.clone(), allow_fallback: who.allow_fallback, aging, run, reply };
+    let job = Job { id: run.job, engine, class, key: who.name.clone(), aging, run, reply };
     state.tx.send(Msg::Submit(job)).map_err(|_| error(503, "server_error", "shutdown", "The hub stops."))?;
     Ok(rx)
 }

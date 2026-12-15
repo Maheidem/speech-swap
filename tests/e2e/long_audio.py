@@ -7,7 +7,7 @@ The file goes to the hub as one batch request. The script checks:
   - the word error rate against the known script;
   - word times: not going back and inside [0, duration];
   - verbose_json with words, and srt with cue times.
-While the long job runs, a voice clip (class 0) goes to Cohere Nano on Core ML and to Cohere Nano GGUF.
+While the long job runs, a voice clip (class 0) goes to Cohere Nano on Core ML.
 Each must answer within about one window time.
 
 Part 2: the script starts a second hub with a fake runner. The runner answers
@@ -15,7 +15,7 @@ Part 2: the script starts a second hub with a fake runner. The runner answers
 The engine must stop. The next request must load it again (loads == 2) and give 200.
 
   python3 long_audio.py --hub http://127.0.0.1:8780 --key-batch KB --key-voice KV \
-      [--model cohere-transcribe-2.0] [--clip-models cohere-transcribe-2.0-nano-coreml,cohere-transcribe-2.0-nano] \
+      [--model cohere-transcribe-2.0] [--clip-models cohere-transcribe-2.0-nano-coreml] \
       [--binary target/release/speech-swap] [--keep-wav out.wav] [--skip-device]
 """
 import argparse
@@ -325,7 +325,7 @@ def main():
     ap.add_argument("--key-batch", default=os.environ.get("SSW_KEY_BATCH"))
     ap.add_argument("--key-voice", default=os.environ.get("SSW_KEY_VOICE"))
     ap.add_argument("--model", default="cohere-transcribe-2.0")
-    ap.add_argument("--clip-models", default="cohere-transcribe-2.0-nano-coreml,cohere-transcribe-2.0-nano")
+    ap.add_argument("--clip-models", default="cohere-transcribe-2.0-nano-coreml")
     ap.add_argument("--clip-every", type=float, default=0.2)
     ap.add_argument("--binary", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../target/release/speech-swap"))
     ap.add_argument("--keep-wav", help="copy the long WAV here")

@@ -350,20 +350,21 @@ mod tests {
         std::env::set_var("SSW_KEY_APP", "k1");
         std::env::set_var("SSW_KEY_BATCH", "k2");
         let cfg = Config::parse(text).unwrap();
-        assert_eq!(cfg.model_ids(), ["cohere-transcribe-2.0", "cohere-transcribe-2.0-nano", "cohere-transcribe-2.0-nano-coreml"]);
+        assert_eq!(cfg.model_ids(), ["cohere-transcribe-2.0", "cohere-transcribe-2.0-nano-coreml"]);
         assert_eq!(cfg.server.default_model.as_deref(), Some("cohere-transcribe-2.0"));
         assert_eq!(cfg.scheduler.run_timeout_s, [30, 300, 300]);
         assert_eq!(cfg.wyoming.len(), 2);
         assert_eq!((cfg.wyoming[0].listen.as_str(), cfg.wyoming[0].model.as_str()), ("0.0.0.0:10310", "cohere-transcribe-2.0"));
         assert_eq!((cfg.wyoming[1].listen.as_str(), cfg.wyoming[1].model.as_str()), ("0.0.0.0:10311", "cohere-transcribe-2.0-nano-coreml"));
         assert_eq!(cfg.engine_index("cohere"), Some(0));
-        assert_eq!(cfg.engine_index("COHERE-NANO"), Some(1));
-        assert_eq!(cfg.engine_index("cohere-nano-coreml"), Some(2));
-        assert_eq!((cfg.engines[0].cost_mb, cfg.engines[1].cost_mb), (2600, 900));
+        assert_eq!(cfg.engine_index("COHERE-NANO-COREML"), Some(1));
+        assert_eq!(cfg.engine_index("cohere-nano"), None);
+        assert_eq!((cfg.engines[0].cost_mb, cfg.engines[1].cost_mb), (2600, 300));
         assert!(cfg.engines.iter().all(|e| e.adapter == Adapter::Jsonl));
         assert_eq!(cfg.engines[0].fields, ["language"]);
         assert!(cfg.engines[0].cmd.iter().all(|c| !c.starts_with('~')));
-        assert!(cfg.engines[1].cmd[1].ends_with("cohere-transcribe-2.0-nano-Q8_0.gguf"));
+        assert!(cfg.engines[0].cmd[1].ends_with("cohere-transcribe-2.0-Q8_0.gguf"));
+        assert!(cfg.engines[1].persistent);
     }
 
     #[test]

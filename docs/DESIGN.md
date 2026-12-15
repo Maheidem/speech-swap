@@ -433,18 +433,6 @@ fields            = ["language"]
 fallback          = "cohere-transcribe-2.0-nano-coreml"   # class 0 only, and only a key with allow_fallback
 
 [[engines]]
-id       = "cohere-transcribe-2.0-nano"
-aliases  = ["cohere-nano"]
-kind     = "stt"
-adapter  = "jsonl"
-cmd      = ["/path/to/cohere-runner", "/path/to/models/cohere-transcribe-2.0-nano-Q8_0.gguf"]
-ready_timeout_s = 60
-cost_mb    = 900
-evict_cost = 3
-ttl_s      = 0
-fields     = ["language"]
-
-[[engines]]
 id       = "cohere-transcribe-2.0-nano-coreml"
 aliases  = ["cohere-nano-coreml"]
 kind     = "stt"

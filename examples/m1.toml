@@ -55,17 +55,6 @@ ttl_s      = 0
 fields     = ["language"]
 fallback   = "cohere-transcribe-2.0-nano-coreml"
 
-[[engines]]
-id      = "cohere-transcribe-2.0-nano"
-aliases = ["cohere-nano"]
-adapter = "jsonl"
-cmd     = ["~/stt-lab/runners/bin/cohere-runner", "~/stt-lab/models/cohere/cohere-transcribe-2.0-nano-Q8_0.gguf"]
-ready_timeout_s = 60
-cost_mb    = 900
-evict_cost = 3
-ttl_s      = 0
-fields     = ["language"]
-
 # Cohere Nano on Core ML (Neural Engine), runner runners/cohere-coreml-runner.
 # The model directory comes from the Whisper Notes prepare.py (see the runner README). The first start compiles for about 60 s.
 [[engines]]

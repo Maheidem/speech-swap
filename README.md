@@ -117,6 +117,7 @@ Each key has a class. A lower number goes first.
 - Priority is strict. While interactive requests keep arriving, batch requests wait until they age (`aging_after_s`, 120 s in the example). Measured: two batch requests did not start in 55 s during a continuous interactive stream.
 - The guard process protects against a hub that dies. It has no protection if the guard itself dies.
 - The fallback to another model was not tested live.
+- Cohere Transcribe 2.0 Full follows the language hint (or the language it detects) and drops sentences in the other language. Example (2026-12-14, mixed PT+EN clip): Full with `language=pt` 18.8 % WER (42 deleted words), Nano 7.9 %. On one-language audio Full is as good as Nano or better. All clients stay on Full by decision of the owner.
 - The hub has no TLS, no rate limit for each key and no disk limit for `tmp_dir`. The Wyoming ports have no authentication.
 - The hub does not install its launchd job. Copy and change the template in `contrib/launchd/`.
 

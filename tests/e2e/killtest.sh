@@ -5,7 +5,7 @@
 #   PT_WAV=clip.wav LONG_WAV=long.wav tests/e2e/killtest.sh
 #
 # START is a command that starts the hub in the background (it must also stop an old hub).
-# Round A loads Cohere Full and the Parakeet runner. Round B loads Cohere Nano and the Parakeet runner.
+# Round A loads Cohere Full and the Core ML Nano runner. Round B loads Cohere Nano and the Core ML Nano runner.
 # LONG_WAV must keep an engine busy for more than 3 s (for example the 8-minute file of long_audio.py, looped 5 times).
 # In each round the script sends `kill -9` to the hub while a long job runs.
 # It prints the engine processes before the kill and every 0.5 s after it, until none is left.
@@ -18,7 +18,7 @@ PT_WAV=${PT_WAV:?set PT_WAV}
 LONG_WAV=${LONG_WAV:?set LONG_WAV}
 FULL=${FULL:-cohere-transcribe-2.0}
 NANO=${NANO:-cohere-transcribe-2.0-nano}
-PAT='cohere-runner|fluidaudio-runner|speech-swap --guard'
+PAT='cohere-runner|cohere-coreml-runner|speech-swap --guard'
 fail=0
 
 hub_pid() { pgrep -x speech-swap | head -1; }
@@ -34,7 +34,7 @@ round() {
   local name=$1 load=$2 bg=$3
   echo; echo "=== round $name"
   start_hub
-  curl -s -m 60 -o /dev/null -H "Authorization: Bearer $KEY" -F file=@"$PT_WAV" -F model=parakeet-tdt-0.6b-v3 "$HUB/v1/audio/transcriptions"
+  curl -s -m 60 -o /dev/null -H "Authorization: Bearer $KEY" -F file=@"$PT_WAV" -F model=cohere-transcribe-2.0-nano-coreml "$HUB/v1/audio/transcriptions"
   eval "$load"
   echo "--- processes before the kill:"; engines
   # A long job in the background, so that temporary files exist at the kill.

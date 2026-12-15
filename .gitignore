@@ -5,3 +5,4 @@
 *.local.toml
 .build/
 runners/transcribe-cpp/build/
+__pycache__/

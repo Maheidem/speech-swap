@@ -44,7 +44,7 @@ post 200 "6b m4a" -F "file=@$W/clip.m4a" -F model=cohere-transcribe-2.0 -F langu
 post 200 "7 response_format=text" -F "file=@$PT_WAV" -F model=cohere-transcribe-2.0 -F response_format=text "$U"
 post 404 "8 unknown model" -F "file=@$PT_WAV" -F model=does-not-exist "$U"
 post 413 "9 oversize (105 MB)" -F "file=@$W/big.bin" -F model=cohere-transcribe-2.0 "$U"
-post 200 "extra: parakeet + verbose_json + timestamp_granularities" -F "file=@$PT_WAV" -F model=parakeet-tdt-0.6b-v3 -F response_format=verbose_json -F "timestamp_granularities[]=word" -F language=pt "$U"
+post 200 "extra: Core ML Nano + verbose_json + timestamp_granularities" -F "file=@$PT_WAV" -F model=cohere-transcribe-2.0-nano-coreml -F response_format=verbose_json -F "timestamp_granularities[]=word" -F language=pt "$U"
 post 200 "extra: srt (cues from the word times of the engine)" -F "file=@$PT_WAV" -F model=cohere-transcribe-2.0 -F response_format=srt "$U"
 echo "this is not audio" > "$W/x.txt"
 post 400 "extra: not audio" -F "file=@$W/x.txt;filename=x.mp3" -F model=cohere-transcribe-2.0 "$U"

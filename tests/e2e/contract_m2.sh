@@ -13,7 +13,7 @@ trap 'rm -rf "$W"' EXIT
 fail=0
 T="$HUB/v1/audio/transcriptions"
 COHERE=${COHERE:-cohere-transcribe-2.0}
-PARAKEET=${PARAKEET:-parakeet-tdt-0.6b-v3}
+NANO_COREML=${NANO_COREML:-cohere-transcribe-2.0-nano-coreml}
 
 # post EXPECTED_STATUS LABEL CURL_ARGS...  (the Bearer key is added)
 post() {
@@ -32,7 +32,7 @@ grep -q '"words"' "$W/body" || { echo "MISMATCH: no words in the answer"; fail=1
 post 200 "Cohere, srt" -F file=@"$PT_WAV" -F model="$COHERE" -F language=pt -F response_format=srt "$T"
 grep -q -- '-->' "$W/body" || { echo "MISMATCH: no cue time in the srt"; fail=1; }
 post 200 "Cohere, vtt" -F file=@"$PT_WAV" -F model="$COHERE" -F language=pt -F response_format=vtt "$T"
-post 200 "Parakeet, vtt (one cue from the engine segment)" -F file=@"$PT_WAV" -F model="$PARAKEET" -F response_format=vtt "$T"
+post 200 "Core ML Nano, vtt" -F file=@"$PT_WAV" -F model="$NANO_COREML" -F response_format=vtt "$T"
 # The aligner routes are gone.
 post 404 "/v1/audio/alignments is gone" -F file=@"$PT_WAV" -F text="Cancela o timer" -F language=pt "$HUB/v1/audio/alignments"
 post 404 "/align is gone" -F file=@"$PT_WAV" "$HUB/align"

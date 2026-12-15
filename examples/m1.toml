@@ -53,7 +53,7 @@ cost_mb    = 2600
 evict_cost = 5
 ttl_s      = 0
 fields     = ["language"]
-fallback   = "parakeet-tdt-0.6b-v3"
+fallback   = "cohere-transcribe-2.0-nano-coreml"
 
 [[engines]]
 id      = "cohere-transcribe-2.0-nano"
@@ -66,15 +66,17 @@ evict_cost = 3
 ttl_s      = 0
 fields     = ["language"]
 
+# Cohere Nano on Core ML (Neural Engine), runner runners/cohere-coreml-runner.
+# The model directory comes from the Whisper Notes prepare.py (see the runner README). The first start compiles for about 60 s.
 [[engines]]
-id      = "parakeet-tdt-0.6b-v3"
-aliases = ["parakeet"]
+id      = "cohere-transcribe-2.0-nano-coreml"
+aliases = ["cohere-nano-coreml"]
 adapter = "jsonl"
-cmd     = ["~/stt-lab/runners/bin/fluidaudio-runner"]
-ready_timeout_s = 60
+cmd     = ["~/stt-lab/runners/bin/cohere-coreml-runner", "--root", "~/stt-lab/models/cohere-coreml/M5", "--language", "pt"]
+ready_timeout_s = 120
 cost_mb    = 300
 persistent = true
-fields     = []
+fields     = ["language"]
 
 [chunking]
 window_min_s  = 30
@@ -89,4 +91,5 @@ model  = "cohere-transcribe-2.0"
 languages = ["pt", "pt-BR", "en"]
 [[wyoming]]
 listen = "0.0.0.0:10311"
-model  = "parakeet-tdt-0.6b-v3"
+model  = "cohere-transcribe-2.0-nano-coreml"
+languages = ["pt", "pt-BR", "en"]

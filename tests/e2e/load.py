@@ -136,7 +136,7 @@ def main():
     m.add_argument("--clips-dir", required=True)
     m.add_argument("--minutes", type=float, default=5)
     m.add_argument("--batch-model", default="cohere-transcribe-2.0")
-    m.add_argument("--voice-model", default="parakeet-tdt-0.6b-v3")
+    m.add_argument("--voice-model", default="cohere-transcribe-2.0-nano-coreml")
     m.add_argument("--out")
     p = sub.add_parser("preempt")
     p.add_argument("--url", required=True)

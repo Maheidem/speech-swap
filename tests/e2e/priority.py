@@ -1,9 +1,9 @@
 """Priority under a long job.
 
 A request for word times runs on a long file (class 2, in windows). While it runs:
-  - a Wyoming client sends one Parakeet clip every 10 s (class 0). They must stay fast.
+  - a Wyoming client sends one voice clip every 10 s (port of the Core ML Nano engine) (class 0). They must stay fast.
   - when the engine has work, one class-1 request goes to the same engine. The script records how long it waits.
-The script prints a timeline of the engine states, the Parakeet clip times and the class-1 time.
+The script prints a timeline of the engine states, the voice clip times and the class-1 time.
 
   python3 priority.py --hub URL --key KEY --file long.wav --clips DIR --wyoming-port 10380 --out result.json
 """
@@ -32,7 +32,7 @@ def main():
     a = ap.parse_args()
     t0 = time.time()
     now = lambda: round(time.time() - t0, 1)
-    res = {"timeline": [], "parakeet": [], "class1": None, "long": None}
+    res = {"timeline": [], "voice": [], "class1": None, "long": None}
     done = threading.Event()
     clips = sorted(glob.glob(os.path.join(a.clips, "*.wav")))
 
@@ -43,11 +43,11 @@ def main():
         res["long"] = {"status": status, "end_s": now(), "words": len(json.loads(body).get("words", [])) if status == 200 else None}
         done.set()
 
-    def parakeet():
+    def voice():
         i = 0
         while not done.is_set():
             text, dur, wall, stop = wyoming_client.transcribe("127.0.0.1", a.wyoming_port, clips[i % len(clips)], "pt-BR", None)
-            res["parakeet"].append({"at_s": now(), "wall_s": round(wall, 3), "text": text})
+            res["voice"].append({"at_s": now(), "wall_s": round(wall, 3), "text": text})
             i += 1
             done.wait(10)
 
@@ -59,7 +59,7 @@ def main():
                          "wait_ms": hdr.get("x-speech-swap-wait-ms"), "run_ms": hdr.get("x-speech-swap-run-ms")}
 
     threading.Thread(target=long_job, daemon=True).start()
-    threading.Thread(target=parakeet, daemon=True).start()
+    threading.Thread(target=voice, daemon=True).start()
     sent = False
     last = None
     while not done.is_set() or (sent and res["class1"] is None):
@@ -77,14 +77,14 @@ def main():
         time.sleep(0.5)
         if now() > 600:
             break
-    walls = [p["wall_s"] for p in res["parakeet"]]
-    res["parakeet_summary"] = {"n": len(walls), "p50": lib.percentile(walls, .5), "p90": lib.percentile(walls, .9), "max": max(walls) if walls else None}
+    walls = [p["wall_s"] for p in res["voice"]]
+    res["voice_summary"] = {"n": len(walls), "p50": lib.percentile(walls, .5), "p90": lib.percentile(walls, .9), "max": max(walls) if walls else None}
     if a.out:
         json.dump(res, open(a.out, "w"), indent=1, ensure_ascii=False)
     for row in res["timeline"]:
         print(row)
     print("long job", res["long"])
-    print("parakeet clips (class 0)", res["parakeet_summary"])
+    print("voice clips (class 0)", res["voice_summary"])
     print("class-1 request", res["class1"])
 
 

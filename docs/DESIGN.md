@@ -295,7 +295,7 @@ When the head of the queue of model M has no ready engine:
 
 ### 5.5 Windows for long plain audio (present state)
 
-- Plain audio longer than `batch_if_audio_longer_s` (60 s) goes to the engine in windows. The hub cuts at the quietest 200 ms (20 ms RMS frames) inside 20 to 30 s of the window (`[chunking]`: `window_min_s`, `window_max_s`, `cut_window_ms`, `frame_ms`).
+- Plain audio longer than `batch_if_audio_longer_s` (60 s) goes to the engine in windows. The hub cuts at the quietest 200 ms (20 ms RMS frames) inside 30 to 35 s of the window (2026-12-14 sweep on 6 synthetic clips, Cohere Full WER: 20-30 s 11.65 %, 30-35 s 8.72 %, whole file 8.02 %; Cohere cuts by itself into pieces of at most 35 s) (`[chunking]`: `window_min_s`, `window_max_s`, `cut_window_ms`, `frame_ms`).
 - The runner reads one slice of the WAV file for each window (`offset`, `len`). The hub does not write window files.
 - At most 2 windows of one request are in the scheduler at one time. A voice job waits for one window at most.
 - A preempted job restarts only its current window. The windows that are done stay done.
@@ -395,8 +395,8 @@ aging_after_s           = 120
 priority_header         = "X-Priority"   # can only lower the class
 
 [chunking]
-window_min_s  = 20
-window_max_s  = 30
+window_min_s  = 30
+window_max_s  = 35
 cut_window_ms = 200
 frame_ms = 20
 

@@ -77,8 +77,8 @@ persistent = true
 fields     = []
 
 [chunking]
-window_min_s  = 20
-window_max_s  = 30
+window_min_s  = 30
+window_max_s  = 35
 cut_window_ms = 200
 frame_ms      = 20
 

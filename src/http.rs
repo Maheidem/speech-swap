@@ -622,10 +622,10 @@ mod tests {
         assert!(needs_windows(WavData { offset: 44, len: 1_920_000 + 2 }.seconds(), limit));
         assert!(needs_windows(60.5, limit));
         assert!(!needs_windows(0.0, limit));
-        // 60.5 s is cut into windows of at most 30 s: three or more.
+        // 60.5 s is cut into windows of at most 35 s (the default): two or more.
         let energy = vec![1000.0f32; 50 * 60 + 25];
         let windows = pipeline::cut_windows(&energy, &crate::config::Chunking::default());
-        assert!(windows.len() >= 3, "{windows:?}");
+        assert!(windows.len() >= 2, "{windows:?}");
     }
 
     #[test]

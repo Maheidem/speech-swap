@@ -140,7 +140,7 @@ pub struct Languages {
 #[derive(Deserialize, Debug, Clone)]
 #[serde(deny_unknown_fields, default)]
 pub struct Chunking {
-    /// A window is at most this long (31 s at most).
+    /// A window is at most this long (120 s at most).
     pub window_max_s: f64,
     /// The cut falls at or after this time in the window.
     pub window_min_s: f64,
@@ -152,7 +152,7 @@ pub struct Chunking {
 
 impl Default for Chunking {
     fn default() -> Self {
-        Chunking { window_max_s: 30.0, window_min_s: 20.0, cut_window_ms: 200, frame_ms: 20 }
+        Chunking { window_max_s: 35.0, window_min_s: 30.0, cut_window_ms: 200, frame_ms: 20 }
     }
 }
 
@@ -294,8 +294,8 @@ impl Config {
             }
         }
         let c = &cfg.chunking;
-        if !(c.window_min_s > 1.0 && c.window_min_s < c.window_max_s && c.window_max_s <= 31.0 && c.frame_ms > 0 && c.cut_window_ms >= c.frame_ms) {
-            return Err("chunking: need 1 < window_min_s < window_max_s <= 31 and cut_window_ms >= frame_ms > 0".into());
+        if !(c.window_min_s > 1.0 && c.window_min_s < c.window_max_s && c.window_max_s <= 120.0 && c.frame_ms > 0 && c.cut_window_ms >= c.frame_ms) {
+            return Err("chunking: need 1 < window_min_s < window_max_s <= 120 and cut_window_ms >= frame_ms > 0".into());
         }
         for k in &mut cfg.keys {
             if k.class > 2 {

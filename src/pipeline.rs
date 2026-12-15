@@ -198,8 +198,9 @@ mod tests {
         Word { text: text.into(), start, end }
     }
 
+    /// 20 to 30 s windows: the numbers in these tests assume them.
     fn ck() -> Chunking {
-        Chunking::default()
+        Chunking { window_min_s: 20.0, window_max_s: 30.0, ..Chunking::default() }
     }
 
     /// 50 frames per second. A loud signal with quiet gaps at the given seconds.

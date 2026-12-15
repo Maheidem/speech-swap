@@ -3,7 +3,7 @@
 Part 1: the script builds a public test file of at least 8 minutes. The speech comes from
 `say` (English, then Portuguese) with silences between the sentences. No private audio.
 The file goes to the hub as one batch request. The script checks:
-  - status 200 and the header x-speech-swap-windows (about duration / 25);
+  - status 200 and the header x-speech-swap-windows (about duration / 32);
   - the word error rate against the known script;
   - word times: not going back and inside [0, duration];
   - verbose_json with words, and srt with cue times.
@@ -207,8 +207,8 @@ def part_long(a, work):
         print(body[:500])
         return
     windows = int(hdr.get("x-speech-swap-windows", 0))
-    check(windows > 1 and duration / 31 <= windows <= duration / 15, "x-speech-swap-windows is about duration / 25",
-          f"{windows} windows, duration/25 = {duration / 25:.1f}")
+    check(windows > 1 and duration / 36 <= windows <= duration / 20, "x-speech-swap-windows is about duration / 32",
+          f"{windows} windows, duration/32 = {duration / 32:.1f}")
     print(f"  headers: wait_ms {hdr.get('x-speech-swap-wait-ms')} run_ms {hdr.get('x-speech-swap-run-ms')} "
           f"preempted {hdr.get('x-speech-swap-preempted')} model {hdr.get('x-speech-swap-model')}")
     window_s = float(hdr.get("x-speech-swap-run-ms", 0)) / 1000 / max(1, windows)

@@ -189,6 +189,12 @@ pub fn start(cfg: Arc<Config>) -> UnboundedSender<Msg> {
         started: now,
     };
     s.sample_memory();
+    // A persistent engine loads at start, so the first voice request does not pay its load and warm-up.
+    for idx in 0..s.slots.len() {
+        if s.cfg.engines[idx].persistent && planner::plan(idx, &s.views(now, false), &s.mem()) == Plan::Load {
+            s.load_engine(idx);
+        }
+    }
     tokio::spawn(s.run(rx));
     tx
 }

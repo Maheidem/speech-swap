@@ -40,7 +40,8 @@ It speaks the hub `jsonl` protocol (see `src/engine.rs`) and the `proc` protocol
 cohere-coreml-runner --root ROOT [--language pt]
 ```
 
-- The first line is `{"ready":true,"load_ms":N}`. The first start on a machine compiles for the Neural Engine (about 19 s on an M5). Later starts take about 0.3 s.
+- The first line is `{"ready":true,"load_ms":N}`. The first start on a machine (and the first start from a new folder) compiles for the Neural Engine: about 19 s on an M5, about 60 s on the M1. Later starts take about 0.3 s, plus the warm-up.
+- Warm-up: before the ready line, the runner sends quiet noise of 4, 10 and 30 s. The encoder has 3 input lengths (up to 5, 15 and 35 s), and the first clip of each length pays a one-time setup (3.96 s for a 5.2 s clip on the M1, 2026-12-15). After the warm-up the first clip is fast.
 - A request is `{"file","offset"?,"len"?,"language"?}`. Without `offset` and `len`, the runner reads the data chunk of a 16 kHz mono 16-bit WAV.
 - The language is the request `language`, else `--language` (default `pt`). The runtime has no language detection; `auto` sends the model's unknown-language token.
 - The runtime fixes one language per session. The runner keeps one session per language. Each new language costs one more session in memory.

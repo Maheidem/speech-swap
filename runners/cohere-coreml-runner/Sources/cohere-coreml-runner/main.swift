@@ -73,7 +73,18 @@ func session(_ language: String) throws -> NanoRuntime {
 
 let t0 = Date()
 do {
-    _ = try session(defaultLanguage)
+    let s = try session(defaultLanguage)
+    // The encoder has 3 input lengths (vendor/Audio.swift: up to 5 s, 15 s and 35 s). The first clip of each
+    // length pays a one-time setup (about 4 s on the M1, 2026-12-15). Pay it here, before the ready line.
+    // Quiet noise, not zeros: the runtime skips digital silence. The result does not matter.
+    var seed: UInt32 = 1
+    for seconds in [4, 10, 30] {
+        let noise = (0..<seconds * 16000).map { _ -> Float in
+            seed = seed &* 1_664_525 &+ 1_013_904_223
+            return Float(Int32(bitPattern: seed)) / Float(Int32.max) * 1e-3
+        }
+        _ = try? s.transcribe([noise])
+    }
 } catch {
     emit(["error": "load: \(error)"])
     exit(1)

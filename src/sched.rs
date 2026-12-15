@@ -101,6 +101,8 @@ struct Slot {
     peak_mb: u64,
     loads: u64,
     last_exit: String,
+    /// The last reason why a load had to wait. The hub logs a reason one time.
+    wait_note: Option<&'static str>,
 }
 
 #[derive(Default)]
@@ -173,6 +175,7 @@ pub fn start(cfg: Arc<Config>) -> UnboundedSender<Msg> {
             peak_mb: 0,
             loads: 0,
             last_exit: String::new(),
+            wait_note: None,
         })
         .collect();
     let mut s = Scheduler {
@@ -437,6 +440,7 @@ impl Scheduler {
         let slot = &mut self.slots[idx];
         slot.gen += 1;
         slot.res = Res::Loading;
+        slot.wait_note = None;
         slot.pid = child.id();
         slot.cmd = Some(cmd_tx);
         slot.loads += 1;
@@ -531,7 +535,13 @@ impl Scheduler {
                             self.stop_engine(victim);
                         }
                     }
-                    Plan::Wait(_) => {}
+                    Plan::Wait(why) => {
+                        if self.slots[idx].wait_note != Some(why) {
+                            let avail = self.available_mb.map_or("unknown".to_string(), |m| m.to_string());
+                            log!("engine {}: the load waits: {why} (available {avail} MB, cost {} MB)", self.id(idx), self.cost_mb(idx));
+                            self.slots[idx].wait_note = Some(why);
+                        }
+                    }
                     Plan::Never(why) => self.reject_queue(idx, "engine_unavailable", why),
                 },
             }

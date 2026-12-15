@@ -1,9 +1,17 @@
 //! Memory data from macOS. On other systems each function returns `None`.
 
-/// The memory that the system can give without swap, in MB:
-/// free + inactive + purgeable pages.
+/// The memory that the system can give without swap, in MB. See `available_pages`.
 pub fn available_mb() -> Option<u64> {
     imp::available_mb()
+}
+
+/// The pages that the system can give without swap: the larger of
+/// free + inactive + purgeable and free + speculative + purgeable + file-backed.
+/// File-backed pages are file cache. macOS drops them when a process needs memory,
+/// also when they are active. Without them, a large active cache (for example after
+/// a copy of model files) blocked every engine load (2026-12-15: 2875 MB seen, 5.2 GB cache).
+pub fn available_pages(free: u64, inactive: u64, speculative: u64, purgeable: u64, file_backed: u64) -> u64 {
+    (free + inactive + purgeable).max(free + speculative + purgeable + file_backed)
 }
 
 /// `kern.memorystatus_vm_pressure_level`: 1 = normal, 2 = warning, 4 = critical.
@@ -49,7 +57,13 @@ mod imp {
             if rc != 0 {
                 return None;
             }
-            let pages = stats.free_count as u64 + stats.inactive_count as u64 + stats.purgeable_count as u64;
+            let pages = super::available_pages(
+                stats.free_count as u64,
+                stats.inactive_count as u64,
+                stats.speculative_count as u64,
+                stats.purgeable_count as u64,
+                stats.external_page_count as u64,
+            );
             Some(pages * libc::sysconf(libc::_SC_PAGESIZE) as u64 / (1024 * 1024))
         }
     }
@@ -88,10 +102,20 @@ mod imp {
     }
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn file_cache_counts_as_available() {
+        // The M1 on 2026-12-15 (16 KB pages): the old sum gave 2873 MB, the new one 5359 MB.
+        let (free, inactive, speculative, purgeable, file_backed) = (5339, 178287, 3294, 278, 334109);
+        assert_eq!(available_pages(free, inactive, speculative, purgeable, file_backed) * 16 / 1024, 5359);
+        // Little cache: the old sum stays the value.
+        assert_eq!(available_pages(100, 500, 10, 5, 50), 605);
+    }
+
+    #[cfg(target_os = "macos")]
     #[test]
     fn macos_gives_memory_data() {
         assert!(available_mb().unwrap() > 0);
